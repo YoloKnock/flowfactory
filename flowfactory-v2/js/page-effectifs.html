@@ -1,0 +1,562 @@
+<script>
+// ============================================================
+// page-effectifs.html — Effectifs réels / Affectations mensuelles
+// Tableau éditable (clic sur une cellule pour modifier)
+// ============================================================
+
+var PageEffectifs = (function () {
+  'use strict';
+
+  var _data    = [];
+  var _filters = { search: '', type: '', quart: '', reap: '' };
+
+  // ── Quart rotatif hebdomadaire ────────────────────────────
+  // Les équipes alternent chaque semaine : Matin ↔ Après-midi.
+  // Référence : semaine ISO 12 de 2026 (16-22 mars 2026)
+  //   → les personnes stockées avec quart='Matin' sont en réalité Après-midi cette semaine-là
+  //   → semaines paires = inversé, semaines impaires = direct
+  // Soirée : pas de rotation.
+  function _isoWeek(d) {
+    var date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    var day  = date.getUTCDay() || 7;
+    date.setUTCDate(date.getUTCDate() + 4 - day);
+    var yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+    return Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
+  }
+
+  function _currentQuart(base) {
+    if (base !== 'Matin' && base !== 'Après-midi') return base;
+    var week = _isoWeek(new Date());
+    // semaine paire → inversé (ref week 12 est paire et base Matin = réalité AM)
+    return (week % 2 === 0)
+      ? (base === 'Matin' ? 'Après-midi' : 'Matin')
+      : base;
+  }
+
+  // Déduit le filtre type imposé par la vue UAP active (sidebar)
+  function _uapType() {
+    if (!App.activeUap) return '';
+    var ecIds = App.getActiveUapEcIds();
+    // UAP Barque → contient LS, SB ou FB
+    if (['LS','SB','FB'].some(function(id){ return ecIds.indexOf(id) !== -1; })) return 'Barque';
+    // UAP T11 → contient UE4+ (Barque n'a que UE1-3)
+    if (['UE4','UE5','UE6','UE7'].some(function(id){ return ecIds.indexOf(id) !== -1; })) return 'T11';
+    return '';
+  }
+
+  var MOIS = [
+    '2025-12','2026-01','2026-02','2026-03','2026-04','2026-05',
+    '2026-06','2026-07','2026-08','2026-09','2026-10','2026-11','2026-12','2027-01'
+  ];
+
+  // Mois courant (mars 2026)
+  var NOW_MOIS = (function () {
+    var d = new Date();
+    return d.getFullYear() + '-' + (d.getMonth() + 1 < 10 ? '0' : '') + (d.getMonth() + 1);
+  })();
+
+  // Positions disponibles dans les cellules mois
+  // T11 = UE1-UE7, Barque = LS/SB/FB
+  var MONTH_OPTS = ['','UE1','UE2','UE3','UE4','UE5','UE6','UE7','LS','SB','FB','Formation'];
+
+  // Couleurs de fallback si l'EC n'est pas dans App.state.ecs
+  var EC_COLORS_FB = {
+    UE1:'#0ea5e9', UE2:'#10b981', UE3:'#06b6d4',
+    UE4:'#8b5cf6', UE5:'#f59e0b', UE6:'#ef4444', UE7:'#ec4899',
+    LS:'#f97316',  SB:'#84cc16',  FB:'#6366f1'
+  };
+
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  function fmtMois(yyyyMM) {
+    var p = String(yyyyMM).split('-');
+    var names = ['Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
+    return names[parseInt(p[1], 10) - 1] + '\u00a0' + p[0].slice(2);
+  }
+
+  function ecColor(ecId) {
+    var ec = (App.state.ecs || []).find(function(e) { return String(e.id) === String(ecId); });
+    return (ec && ec.couleur) ? ec.couleur : (EC_COLORS_FB[ecId] || '#64748b');
+  }
+
+  // Nom d'affichage depuis App.state.ecs (ex: LS → "Lower Shell")
+  function ecLabel(ecId) {
+    var ec = (App.state.ecs || []).find(function(e) { return String(e.id) === String(ecId); });
+    return ec ? ec.nom : ecId;
+  }
+
+  function contrastColor(hex) {
+    // Simple luminance check to pick black or white text
+    var r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
+    return (r*299 + g*587 + b*114) / 1000 > 128 ? '#1e293b' : '#ffffff';
+  }
+
+  // ── Render principal ─────────────────────────────────────
+  function render(container) {
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Effectifs réels</div>' +
+          '<div class="page-subtitle">Affectations mensuelles par UE — cliquer une cellule pour modifier</div>' +
+        '</div>' +
+      '</div>' +
+      '<div id="eff-content"><div style="display:flex;justify-content:center;padding:60px;"><div class="spinner"></div></div></div>';
+
+    App.call('getEffectifs', null, function (data) {
+      _data = Array.isArray(data) ? data : [];
+      _renderAll();
+    }, function (e) {
+      document.getElementById('eff-content').innerHTML =
+        '<div class="card">' + UI.emptyState('Erreur chargement effectifs : ' + (e && e.message ? e.message : e)) + '</div>';
+    });
+  }
+
+  // ── Vue globale ──────────────────────────────────────────
+  function _renderAll() {
+    var el = document.getElementById('eff-content');
+    if (!el) return;
+
+    var uapForced = _uapType(); // '' | 'Barque' | 'T11'
+    var uapLabel  = App.getActiveUapLabel();
+
+    // Listes pour les filtres
+    var reapSet = {};
+    _data.forEach(function(r) { if (r.reap) reapSet[r.reap] = true; });
+    var reapList = Object.keys(reapSet).sort();
+
+    function mkOpts(list, cur) {
+      return list.map(function(v) {
+        return '<option value="' + esc(v) + '"' + (cur === v ? ' selected' : '') + '>' + esc(v) + '</option>';
+      }).join('');
+    }
+
+    var inp = 'padding:4px 7px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px;height:28px;box-sizing:border-box;';
+
+    // Stats compactes — pills inline
+    var nBarque = _data.filter(function(r){return r.type==='Barque';}).length;
+    var nT11    = _data.filter(function(r){return r.type==='T11';}).length;
+    var nMatin  = _data.filter(function(r){return _currentQuart(r.quart)==='Matin';}).length;
+    var nAM     = _data.filter(function(r){return _currentQuart(r.quart)==='Après-midi';}).length;
+    var nForm   = _data.filter(function(r){return r[NOW_MOIS]==='Formation';}).length;
+
+    var statsHtml =
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">' +
+        (uapLabel ? '<span style="font-size:11px;font-weight:700;padding:3px 10px;border-radius:10px;background:var(--accent);color:#fff;">' + esc(uapLabel) + '</span>' : '') +
+        _pill('Total ' + _data.length, '#64748b') +
+        _pill('Barques ' + nBarque, '#0ea5e9', 'stat-barque') +
+        _pill('T11 ' + nT11, '#8b5cf6', 'stat-t11') +
+        _pill('Matin ' + nMatin, '#10b981') +
+        _pill('AM ' + nAM, '#f59e0b') +
+        (nForm ? _pill('Formation ' + nForm, '#f97316') : '') +
+      '</div>';
+
+    // Filtres : recherche + Quart + REAP — sur une ligne, search prend le reste
+    var inpSel = inp + 'width:120px;flex-shrink:0;';
+    var filtersHtml =
+      '<div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:nowrap;">' +
+        '<input id="eff-search" type="text" placeholder="Nom / Prénom…" value="' + esc(_filters.search) + '" style="flex:1;min-width:160px;' + inp + '">' +
+        '<select id="eff-quart" style="' + inpSel + '">' +
+          '<option value="">Quart</option>' +
+          '<option value="Matin"'      + (_filters.quart==='Matin'      ?' selected':'') + '>Matin</option>' +
+          '<option value="Après-midi"' + (_filters.quart==='Après-midi' ?' selected':'') + '>Après-midi</option>' +
+          '<option value="Soirée"'     + (_filters.quart==='Soirée'     ?' selected':'') + '>Soirée</option>' +
+        '</select>' +
+        '<select id="eff-reap" style="' + inpSel + '"><option value="">REAP</option>' + mkOpts(reapList, _filters.reap) + '</select>' +
+        '<span id="eff-count" style="font-size:11px;color:var(--muted);white-space:nowrap;padding-left:4px;"></span>' +
+        '<button id="eff-btn-add" style="flex-shrink:0;height:28px;padding:0 12px;background:var(--accent);color:#fff;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:5px;">' +
+          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Ajouter' +
+        '</button>' +
+      '</div>';
+
+    el.innerHTML =
+      statsHtml +
+      filtersHtml +
+      '<div class="card"><div id="eff-table-wrap"></div></div>';
+
+    document.getElementById('eff-search').addEventListener('input', function(){ _filters.search=this.value; _renderTable(); });
+    document.getElementById('eff-quart').addEventListener('change', function(){ _filters.quart=this.value; _renderTable(); });
+    document.getElementById('eff-reap').addEventListener('change',  function(){ _filters.reap=this.value;  _renderTable(); });
+    document.getElementById('eff-btn-add').addEventListener('click', _showAddModal);
+
+    // Stat pills cliquables (Barque / T11) uniquement si pas forcé par UAP
+    if (!uapForced) {
+      function _attachPill(id, typeVal2) {
+        var p = document.getElementById(id);
+        if (!p) return;
+        p.style.cursor = 'pointer';
+        p.addEventListener('click', function() {
+          _filters.type = (_filters.type === typeVal2) ? '' : typeVal2;
+          _renderTable();
+        });
+      }
+      _attachPill('stat-barque', 'Barque');
+      _attachPill('stat-t11',    'T11');
+    }
+
+    _renderTable();
+  }
+
+  function _pill(label, color, id) {
+    var idAttr = id ? ' id="' + id + '"' : '';
+    return '<span' + idAttr + ' style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;padding:3px 10px;border-radius:10px;background:' + color + '1a;color:' + color + ';border:1px solid ' + color + '4d;white-space:nowrap;">' +
+      esc(label) + '</span>';
+  }
+
+  // ── Filtrage ─────────────────────────────────────────────
+  function _getFiltered() {
+    var s = _filters.search.toLowerCase().trim();
+    var uapType = _uapType(); // filtre imposé par la vue UAP (prioritaire sur _filters.type)
+    return _data.filter(function(r) {
+      // UAP actif → filtre type exclusif (ignore _filters.type pour éviter conflit)
+      if (uapType) {
+        if (r.type !== uapType) return false;
+      } else if (_filters.type) {
+        if (r.type !== _filters.type) return false;
+      }
+      if (_filters.quart && _currentQuart(r.quart) !== _filters.quart) return false;
+      if (_filters.reap  && r.reap !== _filters.reap)  return false;
+      if (s) {
+        var full = ((r.nom||'') + ' ' + (r.prenom||'')).toLowerCase();
+        if (full.indexOf(s) === -1) return false;
+      }
+      return true;
+    });
+  }
+
+  // ── Rendu tableau ────────────────────────────────────────
+  function _renderTable() {
+    var wrap = document.getElementById('eff-table-wrap');
+    if (!wrap) return;
+
+    var rows = _getFiltered();
+    var countEl = document.getElementById('eff-count');
+    if (countEl) countEl.textContent = rows.length + ' / ' + _data.length;
+
+    if (!rows.length) { wrap.innerHTML = UI.emptyState('Aucun effectif.'); return; }
+
+    // Collecte des ECs pour les options du select EC dans l'édition
+    var ecOpts = (App.state.ecs || []).map(function(e) { return e.id; });
+
+    // En-têtes mois — mois courant surligné
+    var moisTh = MOIS.map(function(m) {
+      var isCur = m === NOW_MOIS;
+      return '<th style="min-width:68px;text-align:center;padding:5px 2px;font-size:10px;white-space:nowrap;' +
+        (isCur ? 'background:rgba(14,165,233,.15);color:var(--accent);font-weight:700;' : '') + '">' +
+        (isCur ? '▶ ' : '') + fmtMois(m) + '</th>';
+    }).join('');
+
+    var S = 'background:var(--surface);'; // sticky cell bg
+
+    var tbody = rows.map(function(r) {
+      var tauxPct = Math.round((parseFloat(r.taux_dispo) || 0) * 100);
+      var tauxColor = tauxPct < 60 ? 'var(--danger)' : tauxPct < 90 ? 'var(--warning)' : 'var(--success)';
+      var typeStyle = r.type === 'Barque' ? 'background:#e0f2fe;color:#0369a1' : 'background:#f3e8ff;color:#7e22ce';
+      var quartActuel = _currentQuart(r.quart);
+      var quartStyle = quartActuel === 'Matin' ? 'background:#dcfce7;color:#166534' : quartActuel === 'Soirée' ? 'background:#ede9fe;color:#5b21b6' : 'background:#fef9c3;color:#854d0e';
+
+      // Cellules mois
+      var moisCells = MOIS.map(function(m) {
+        var val = String(r[m] || '');
+        var isCur = m === NOW_MOIS;
+        var badge = '';
+        if (val === 'Formation') {
+          badge = '<span style="padding:1px 6px;border-radius:8px;font-size:10px;font-weight:500;background:#f97316;color:#fff;">Formation</span>';
+        } else if (val) {
+          var c = ecColor(val); var t = contrastColor(c);
+          badge = '<span style="padding:1px 6px;border-radius:8px;font-size:10px;font-weight:600;background:' + c + ';color:' + t + ';">' + esc(ecLabel(val)) + '</span>';
+        } else {
+          badge = '<span style="color:var(--border);font-size:11px;">—</span>';
+        }
+        return '<td data-id="' + esc(r.id) + '" data-field="' + esc(m) + '" data-value="' + esc(val) + '" data-type="month-select"' +
+          ' style="text-align:center;padding:3px 2px;cursor:pointer;' + (isCur ? 'background:rgba(14,165,233,.07);' : '') + '">' + badge + '</td>';
+      }).join('');
+
+      // Cellules fixes (éditables)
+      function editTd(field, value, type, extra) {
+        return '<td data-id="' + esc(r.id) + '" data-field="' + esc(field) + '" data-value="' + esc(value) + '" data-type="' + esc(type || 'text') + '"' +
+          (extra ? ' data-opts="' + esc(extra) + '"' : '') +
+          ' style="padding:4px 6px;cursor:pointer;white-space:nowrap;">' + value + '</td>';
+      }
+
+      return '<tr style="border-bottom:1px solid var(--border);">' +
+        // Sticky: Nom
+        '<td data-id="' + esc(r.id) + '" data-field="nom" data-value="' + esc(r.nom) + '" data-type="text"' +
+          ' style="padding:4px 8px;font-weight:600;font-size:13px;white-space:nowrap;cursor:pointer;position:sticky;left:0;z-index:1;' + S + '">' + esc(r.nom) + '</td>' +
+        // Sticky: Prénom
+        '<td data-id="' + esc(r.id) + '" data-field="prenom" data-value="' + esc(r.prenom) + '" data-type="text"' +
+          ' style="padding:4px 8px;font-size:13px;white-space:nowrap;cursor:pointer;position:sticky;left:90px;z-index:1;' + S + '">' + esc(r.prenom) + '</td>' +
+        // Sticky: EC du mois courant (lit r[NOW_MOIS], fallback r.ec_id)
+        (function() {
+          var ecCur = String(r[NOW_MOIS] || r.ec_id || '');
+          return '<td data-id="' + esc(r.id) + '" data-field="' + esc(NOW_MOIS) + '" data-value="' + esc(ecCur) + '" data-type="month-select"' +
+            ' title="EC du mois en cours (' + NOW_MOIS + ') — cliquer pour modifier" style="padding:4px 6px;text-align:center;cursor:pointer;position:sticky;left:190px;z-index:1;' + S + '">' +
+            (ecCur
+              ? '<span style="font-size:11px;font-weight:700;padding:2px 5px;border-radius:4px;background:' + ecColor(ecCur) + ';color:' + contrastColor(ecColor(ecCur)) + ';">' + esc(ecCur) + '</span>'
+              : '<span style="color:var(--border);font-size:11px;">—</span>') +
+          '</td>';
+        })() +
+        // Sticky: Quart
+        '<td data-id="' + esc(r.id) + '" data-field="quart" data-value="' + esc(r.quart||'') + '" data-type="select" data-opts="Matin,Après-midi,Soirée"' +
+          ' style="padding:4px 6px;text-align:center;cursor:pointer;position:sticky;left:250px;z-index:1;' + S + '">' +
+          '<span style="font-size:12px;font-weight:600;padding:3px 8px;border-radius:12px;' + quartStyle + ';" title="Base : ' + esc(r.quart||'') + '">' + esc(quartActuel||'—') + '</span>' +
+        '</td>' +
+        // Sticky: Taux
+        '<td data-id="' + esc(r.id) + '" data-field="taux_dispo" data-value="' + esc(r.taux_dispo) + '" data-type="number"' +
+          ' style="padding:4px 6px;text-align:center;font-size:12px;font-weight:600;color:' + tauxColor + ';cursor:pointer;position:sticky;left:340px;z-index:1;' + S + '">' + tauxPct + '%</td>' +
+        // Sticky: Type
+        '<td data-id="' + esc(r.id) + '" data-field="type" data-value="' + esc(r.type||'') + '" data-type="select" data-opts="Barque,T11"' +
+          ' style="padding:4px 6px;text-align:center;cursor:pointer;position:sticky;left:392px;z-index:1;' + S + '">' +
+          '<span style="font-size:11px;padding:2px 6px;border-radius:4px;' + typeStyle + ';">' + esc(r.type||'—') + '</span>' +
+        '</td>' +
+        // Sticky: REAP
+        '<td data-id="' + esc(r.id) + '" data-field="reap" data-value="' + esc(r.reap||'') + '" data-type="text"' +
+          ' style="padding:4px 6px;font-size:11px;color:var(--muted);white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;cursor:pointer;position:sticky;left:454px;z-index:1;' + S + '" title="' + esc(r.reap) + '">' + esc(r.reap||'—') + '</td>' +
+        // Sticky: Tuteur (dernier sticky → box-shadow)
+        '<td data-id="' + esc(r.id) + '" data-field="tuteur" data-value="' + esc(r.tuteur||'') + '" data-type="text"' +
+          ' style="padding:4px 6px;font-size:11px;white-space:nowrap;cursor:pointer;position:sticky;left:574px;z-index:1;' + S + 'box-shadow:2px 0 5px -2px rgba(0,0,0,.15);">' +
+          (r.tuteur ? '<span style="padding:2px 6px;background:#fef9c3;color:#854d0e;border-radius:4px;font-size:11px;">' + esc(r.tuteur) + '</span>' : '<span style="color:var(--border);">—</span>') +
+        '</td>' +
+        moisCells +
+        '<td style="padding:2px 4px;text-align:center;">' +
+          '<button data-del-id="' + esc(r.id) + '" title="Supprimer" style="background:none;border:none;cursor:pointer;padding:3px 5px;border-radius:4px;color:var(--muted);line-height:1;" ' +
+            'onmouseover="this.style.color=\'#ef4444\';this.style.background=\'rgba(239,68,68,.1)\'" ' +
+            'onmouseout="this.style.color=\'var(--muted)\';this.style.background=\'none\'">' +
+            '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>' +
+          '</button>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+
+    wrap.innerHTML =
+      '<div style="overflow:auto;max-height:calc(100vh - 220px);min-height:220px;">' +
+        '<table id="eff-table" style="border-collapse:collapse;width:max-content;min-width:100%;">' +
+          '<thead><tr style="position:sticky;top:0;z-index:5;background:var(--surface-2);border-bottom:2px solid var(--border);">' +
+            '<th style="min-width:90px;padding:7px 8px;text-align:left;position:sticky;left:0;z-index:6;background:var(--surface-2);">Nom</th>' +
+            '<th style="min-width:100px;padding:7px 8px;text-align:left;position:sticky;left:90px;z-index:6;background:var(--surface-2);">Prénom</th>' +
+            '<th style="min-width:60px;padding:7px 6px;text-align:center;position:sticky;left:190px;z-index:6;background:var(--surface-2);" title="EC du mois en cours">EC<br><span style="font-size:9px;font-weight:400;color:var(--muted);">' + fmtMois(NOW_MOIS) + '</span></th>' +
+            '<th style="min-width:90px;padding:7px 6px;text-align:center;position:sticky;left:250px;z-index:6;background:var(--surface-2);">Quart</th>' +
+            '<th style="min-width:52px;padding:7px 6px;text-align:center;position:sticky;left:340px;z-index:6;background:var(--surface-2);">Taux</th>' +
+            '<th style="min-width:62px;padding:7px 6px;text-align:center;position:sticky;left:392px;z-index:6;background:var(--surface-2);">Type</th>' +
+            '<th style="min-width:120px;padding:7px 6px;position:sticky;left:454px;z-index:6;background:var(--surface-2);">REAP</th>' +
+            '<th style="min-width:100px;padding:7px 6px;position:sticky;left:574px;z-index:6;background:var(--surface-2);box-shadow:2px 0 5px -2px rgba(0,0,0,.15);">Tuteur</th>' +
+            moisTh +
+            '<th style="width:32px;padding:7px 4px;"></th>' +
+          '</tr></thead>' +
+          '<tbody>' + tbody + '</tbody>' +
+        '</table>' +
+      '</div>';
+
+    // ── Délégation d'événements : clic sur une cellule éditable ou bouton supprimer ──
+    var tbl = document.getElementById('eff-table');
+    if (tbl) {
+      tbl.addEventListener('click', function(e) {
+        var delBtn = e.target.closest('button[data-del-id]');
+        if (delBtn) {
+          var delId = delBtn.getAttribute('data-del-id');
+          var rec = _data.find(function(r){ return String(r.id) === String(delId); });
+          var name = rec ? (rec.nom + ' ' + rec.prenom) : delId;
+          if (!confirm('Supprimer ' + name + ' ?')) return;
+          delBtn.disabled = true;
+          App.call('deleteEffectif', { id: delId }, function() { render(); }, function(err) {
+            App.toast('Erreur : ' + (err && err.message ? err.message : err), 'error');
+            delBtn.disabled = false;
+          });
+          return;
+        }
+        var td = e.target.closest('td[data-field]');
+        if (!td || td.classList.contains('editing')) return;
+        _startEdit(td);
+      });
+    }
+  }
+
+  // ── Édition inline d'une cellule ────────────────────────
+  function _startEdit(td) {
+    td.classList.add('editing');
+    var id    = td.getAttribute('data-id');
+    var field = td.getAttribute('data-field');
+    var val   = td.getAttribute('data-value');
+    var type  = td.getAttribute('data-type');
+    var opts  = td.getAttribute('data-opts');
+
+    var input;
+
+    if (type === 'select' || type === 'month-select') {
+      input = document.createElement('select');
+      var choices = type === 'month-select' ? MONTH_OPTS : (opts ? opts.split(',') : []);
+      choices.forEach(function(c) {
+        var o = document.createElement('option');
+        o.value = c; o.textContent = c || '—';
+        if (c === val) o.selected = true;
+        input.appendChild(o);
+      });
+    } else {
+      input = document.createElement('input');
+      input.type  = type === 'number' ? 'number' : 'text';
+      input.value = type === 'number' ? (parseFloat(val) || 0) : val;
+      if (type === 'number') { input.step = '0.05'; input.min = '0'; input.max = '1'; }
+    }
+
+    input.style.cssText = 'width:100%;min-width:60px;border:2px solid var(--accent);border-radius:4px;padding:2px 4px;background:var(--surface-2);color:var(--text);font-size:12px;outline:none;';
+    td.innerHTML = '';
+    td.appendChild(input);
+    input.focus();
+    if (input.select && type !== 'select' && type !== 'month-select') input.select();
+
+    function cancel() { td.classList.remove('editing'); _refreshCell(td, id, field, val); }
+
+    function save() {
+      var newVal = input.value;
+      td.classList.remove('editing');
+      if (String(newVal) === String(val)) { _refreshCell(td, id, field, val); return; }
+
+      var saveVal = (field === 'taux_dispo') ? String(parseFloat(newVal) || 0) : newVal;
+      input.disabled = true;
+
+      App.call('saveEffectifField', { id: id, field: field, valeur: saveVal }, function() {
+        // Mettre à jour le cache local
+        var rec = _data.find(function(r){ return String(r.id) === String(id); });
+        if (rec) rec[field] = (field === 'taux_dispo') ? parseFloat(saveVal) : saveVal;
+        // Rafraîchir toutes les cellules portant le même data-id + data-field
+        // (ex: colonne sticky EC + colonne mois courant partagent le même champ)
+        var mirrors = document.querySelectorAll(
+          'td[data-id="' + id + '"][data-field="' + field + '"]'
+        );
+        for (var mi = 0; mi < mirrors.length; mi++) {
+          mirrors[mi].setAttribute('data-value', saveVal);
+          _refreshCell(mirrors[mi], id, field, saveVal);
+        }
+        App.toast('Sauvegardé.', 'success');
+      }, function(e) {
+        App.toast('Erreur : ' + (e && e.message ? e.message : e), 'error');
+        _refreshCell(td, id, field, val);
+      });
+    }
+
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter')  { input.blur(); }
+      if (e.key === 'Escape') { cancel(); }
+    });
+    input.addEventListener('blur', save);
+    if (type === 'select' || type === 'month-select') {
+      input.addEventListener('change', function() { input.blur(); });
+    }
+  }
+
+  // ── Rafraîchit l'affichage d'une cellule après édition ──
+  function _refreshCell(td, id, field, val) {
+    td.classList.remove('editing');
+
+    if (field === 'nom' || field === 'prenom' || field === 'reap' || field === 'tuteur') {
+      if (field === 'tuteur') {
+        td.innerHTML = val
+          ? '<span style="padding:2px 6px;background:#fef9c3;color:#854d0e;border-radius:4px;font-size:11px;">' + esc(val) + '</span>'
+          : '<span style="color:var(--border);">—</span>';
+      } else {
+        td.textContent = val || '—';
+      }
+
+    } else if (field === 'taux_dispo') {
+      var pct = Math.round((parseFloat(val) || 0) * 100);
+      var c = pct < 60 ? 'var(--danger)' : pct < 90 ? 'var(--warning)' : 'var(--success)';
+      td.innerHTML = '<span style="color:' + c + ';font-weight:600;">' + pct + '%</span>';
+
+    } else if (field === 'ec_id') {
+      var bg = ecColor(val); var fg = contrastColor(bg);
+      td.innerHTML = '<span style="font-size:11px;font-weight:700;padding:2px 5px;border-radius:4px;background:' + bg + ';color:' + fg + ';">' + esc(val) + '</span>';
+
+    } else if (field === 'type') {
+      var ts = val === 'Barque' ? 'background:#e0f2fe;color:#0369a1' : 'background:#f3e8ff;color:#7e22ce';
+      td.innerHTML = '<span style="font-size:11px;padding:2px 6px;border-radius:4px;' + ts + ';">' + esc(val || '—') + '</span>';
+
+    } else if (field === 'quart') {
+      var qa = _currentQuart(val);
+      var qs = qa === 'Matin' ? 'background:#dcfce7;color:#166534' : qa === 'Soirée' ? 'background:#ede9fe;color:#5b21b6' : 'background:#fef9c3;color:#854d0e';
+      td.innerHTML = '<span style="font-size:12px;font-weight:600;padding:3px 8px;border-radius:12px;' + qs + ';" title="Base : ' + esc(val||'') + '">' + esc(qa || '—') + '</span>';
+
+    } else {
+      // Cellule mois
+      var badge = '';
+      if (val === 'Formation') {
+        badge = '<span style="padding:1px 6px;border-radius:8px;font-size:10px;font-weight:500;background:#f97316;color:#fff;">Formation</span>';
+      } else if (val) {
+        var mc = ecColor(val); var mt = contrastColor(mc);
+        badge = '<span style="padding:1px 6px;border-radius:8px;font-size:10px;font-weight:600;background:' + mc + ';color:' + mt + ';">' + esc(ecLabel(val)) + '</span>';
+      } else {
+        badge = '<span style="color:var(--border);font-size:11px;">—</span>';
+      }
+      td.innerHTML = badge;
+    }
+  }
+
+  // ── Modal ajout d'un effectif ────────────────────────────
+  function _showAddModal() {
+    var inp2 = 'width:100%;padding:5px 8px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:13px;box-sizing:border-box;';
+    var ecSelectOpts = '<option value="">— Choisir —</option>' +
+      (App.state.ecs || []).map(function(ec) {
+        return '<option value="' + esc(ec.id) + '">' + esc(ec.id + ' – ' + ec.nom) + '</option>';
+      }).join('');
+
+    var html =
+      '<div id="eff-modal-bg" style="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:1000;display:flex;align-items:center;justify-content:center;">' +
+        '<div style="background:var(--surface);border-radius:12px;padding:24px;width:380px;max-width:95vw;box-shadow:0 24px 60px rgba(0,0,0,.45);">' +
+          '<div style="font-weight:700;font-size:15px;margin-bottom:16px;">Ajouter un effectif</div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px;">' +
+            '<div><div style="font-size:11px;color:var(--muted);margin-bottom:3px;">Nom *</div><input id="eff-a-nom" type="text" style="' + inp2 + '" /></div>' +
+            '<div><div style="font-size:11px;color:var(--muted);margin-bottom:3px;">Prénom *</div><input id="eff-a-prenom" type="text" style="' + inp2 + '" /></div>' +
+            '<div><div style="font-size:11px;color:var(--muted);margin-bottom:3px;">EC *</div><select id="eff-a-ec" style="' + inp2 + '">' + ecSelectOpts + '</select></div>' +
+            '<div><div style="font-size:11px;color:var(--muted);margin-bottom:3px;">Quart *</div><select id="eff-a-quart" style="' + inp2 + '"><option value="Matin">Matin</option><option value="Après-midi">Après-midi</option><option value="Soirée">Soirée</option></select></div>' +
+            '<div><div style="font-size:11px;color:var(--muted);margin-bottom:3px;">Taux dispo</div><select id="eff-a-taux" style="' + inp2 + '"><option value="1">100 %</option><option value="0.8">80 %</option><option value="0.5">50 %</option></select></div>' +
+            '<div><div style="font-size:11px;color:var(--muted);margin-bottom:3px;">REAP</div><input id="eff-a-reap" type="text" style="' + inp2 + '" /></div>' +
+            '<div style="grid-column:1/-1;"><div style="font-size:11px;color:var(--muted);margin-bottom:3px;">Tuteur</div><input id="eff-a-tuteur" type="text" style="' + inp2 + '" /></div>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
+            '<button id="eff-a-cancel" style="height:32px;padding:0 14px;background:none;border:1px solid var(--border);border-radius:6px;font-size:13px;cursor:pointer;color:var(--text);">Annuler</button>' +
+            '<button id="eff-a-submit" style="height:32px;padding:0 16px;background:var(--accent);color:#fff;border:none;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;">Ajouter</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    document.body.insertAdjacentHTML('beforeend', html);
+
+    function closeModal() { var m = document.getElementById('eff-modal-bg'); if (m) m.remove(); }
+
+    document.getElementById('eff-a-cancel').addEventListener('click', closeModal);
+    document.getElementById('eff-modal-bg').addEventListener('click', function(e) { if (e.target === this) closeModal(); });
+
+    document.getElementById('eff-a-submit').addEventListener('click', function() {
+      var nom    = document.getElementById('eff-a-nom').value.trim();
+      var prenom = document.getElementById('eff-a-prenom').value.trim();
+      var ecId   = document.getElementById('eff-a-ec').value;
+      if (!nom || !prenom || !ecId) { App.toast('Nom, Prénom et EC sont obligatoires.', 'error'); return; }
+
+      var type = (['LS','SB','FB'].indexOf(ecId) !== -1) ? 'Barque' : 'T11';
+      var payload = {
+        nom:       nom,
+        prenom:    prenom,
+        ec_id:     ecId,
+        type:      type,
+        quart:     document.getElementById('eff-a-quart').value,
+        taux_dispo: parseFloat(document.getElementById('eff-a-taux').value) || 1,
+        reap:      document.getElementById('eff-a-reap').value.trim(),
+        tuteur:    document.getElementById('eff-a-tuteur').value.trim()
+      };
+
+      var btn = document.getElementById('eff-a-submit');
+      btn.disabled = true; btn.textContent = '…';
+      App.call('addEffectif', payload, function() {
+        closeModal();
+        render();
+      }, function(err) {
+        App.toast('Erreur : ' + (err && err.message ? err.message : err), 'error');
+        btn.disabled = false; btn.textContent = 'Ajouter';
+      });
+    });
+  }
+
+  return { render: render };
+})();
+</script>

@@ -1,0 +1,521 @@
+<script>
+// ============================================================
+// page-pilotage.html — Tour de contrôle production
+// 4 chargements parallèles, calcul besoins 100 % frontend
+// ============================================================
+
+var PagePilotage = (function () {
+  'use strict';
+
+  var _msnList      = [];
+  var _planning     = [];
+  var _effectifs    = [];
+  var _affectations = [];
+  var _filterMsn    = '';
+
+  // ── Utilitaires ──────────────────────────────────────────
+
+  function esc(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function isoToday() {
+    var d = new Date(), m = d.getMonth() + 1, dd = d.getDate();
+    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
+  }
+
+  function diffDays(isoA, isoB) {
+    if (!isoA || !isoB) return 0;
+    return Math.round((new Date(isoB) - new Date(isoA)) / 86400000);
+  }
+
+  function fmt(iso) {
+    if (!iso) return '—';
+    var p = String(iso).substring(0, 10).split('-');
+    return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : String(iso);
+  }
+
+  function stationCfg(stId) {
+    return (App.state.stations || []).find(function(s){ return String(s.id) === String(stId); }) || {};
+  }
+
+  // Somme des heures_jour affectées à ce MSN+station actives aujourd'hui
+  function hAffAujourd(msnId, stId) {
+    var today = isoToday();
+    var total = 0;
+    _affectations.forEach(function(a) {
+      if (String(a.msn_id) !== String(msnId) || String(a.station_id) !== String(stId)) return;
+      var d1 = String(a.date_debut || '');
+      var d2 = String(a.date_fin   || '');
+      if ((!d1 || d1 <= today) && (!d2 || d2 >= today)) {
+        total += parseFloat(a.heures_jour) || 0;
+      }
+    });
+    return total;
+  }
+
+  // Retourne les personnes affectées aujourd'hui à ce MSN+station
+  function persAfftAujourd(msnId, stId) {
+    var today = isoToday();
+    var res = [];
+    _affectations.forEach(function(a) {
+      if (String(a.msn_id) !== String(msnId) || String(a.station_id) !== String(stId)) return;
+      var d1 = String(a.date_debut || '');
+      var d2 = String(a.date_fin   || '');
+      if ((!d1 || d1 <= today) && (!d2 || d2 >= today)) {
+        var p = _effectifs.find(function(e){ return String(e.id) === String(a.personne_id); });
+        var nom = p ? ((p.prenom || '') + ' ' + (p.nom || '')).trim() || String(p.id) : String(a.personne_id);
+        res.push({ nom: nom, h: parseFloat(a.heures_jour) || 0 });
+      }
+    });
+    return res;
+  }
+
+  // ── Calcul besoins ────────────────────────────────────────
+
+  function _computeLines(msn) {
+    var today = isoToday();
+    var lines = _planning.filter(function(l) {
+      return String(l.msn_id) === String(msn.id) &&
+             (l.statut === 'en_cours' || l.statut === 'planifié');
+    });
+
+    return lines.map(function(l) {
+      var cfg    = stationCfg(l.station_id);
+      var tCycle = parseFloat(cfg.temps_cycle_h) || 0;
+      var nbQ    = parseInt(String(cfg.mode_fonctionnement || '1').split('/')[0], 10) || 1;
+      var tEff   = parseFloat(cfg.temps_effectif_quart_h) || 7.5;
+
+      var ppr       = String(l.date_fin_ppr || '').substring(0, 10);
+      var isRetard  = !!(ppr && ppr < today && l.statut !== 'terminé');
+      var jRestants = ppr ? Math.max(1, diffDays(today, ppr)) : 0;
+
+      var hNec = (tCycle > 0 && jRestants > 0)
+        ? Math.round((tCycle / jRestants) * 10) / 10
+        : 0;
+      var hAff = hAffAujourd(msn.id, l.station_id);
+      var gap  = hNec > 0 ? Math.round((hNec - hAff) * 10) / 10 : 0;
+
+      return {
+        line: l, cfg: cfg,
+        tCycle: tCycle, nbQ: nbQ, tEff: tEff,
+        jRestants: jRestants, isRetard: isRetard,
+        hNec: hNec, hAff: hAff, gap: gap,
+        persAff:  persAfftAujourd(msn.id, l.station_id),
+        persManq: (gap > 0 && tEff > 0) ? Math.ceil(gap / tEff) : 0
+      };
+    }).sort(function(a, b) {
+      // en_cours en premier, planifié ensuite
+      if (a.line.statut === 'en_cours' && b.line.statut !== 'en_cours') return -1;
+      if (b.line.statut === 'en_cours' && a.line.statut !== 'en_cours') return  1;
+      return 0;
+    });
+  }
+
+  // ── Chargement ────────────────────────────────────────────
+
+  function load(container) {
+    container.innerHTML = '<div class="flex-center" style="padding:48px;"><div class="spinner"></div></div>';
+    var pending = 4;
+    function done() { if (--pending === 0) render(container); }
+    var err = function() { done(); };
+    App.call('getMSNList',      null, function(d){ _msnList      = d || []; done(); }, err);
+    App.call('getPlanning',     {},   function(d){ _planning     = d || []; done(); }, err);
+    App.call('getEffectifs',    {},   function(d){ _effectifs    = d || []; done(); }, err);
+    App.call('getAffectations', {},   function(d){ _affectations = d || []; done(); }, err);
+  }
+
+  // ── Render ────────────────────────────────────────────────
+
+  function render(container) {
+    var msns = _msnList.filter(function(m) {
+      return m.statut !== 'terminé' && m.statut !== 'annulé';
+    });
+
+    // KPIs globaux
+    var kpiActif = 0, kpiRetard = 0, kpiGap = 0;
+    msns.forEach(function(msn) {
+      _computeLines(msn).forEach(function(item) {
+        if (item.line.statut === 'en_cours') kpiActif++;
+        if (item.isRetard) kpiRetard++;
+        if (item.gap > 0)  kpiGap++;
+      });
+    });
+
+    var html = '<div class="page-pilotage">';
+
+    // Toolbar
+    html += '<div class="pil-toolbar">';
+    html += '<h2 class="pil-title">Tour de contrôle</h2>';
+    html += '<div class="pil-toolbar-right">';
+    html += '<select class="select-sm" id="pil-msn"><option value="">Tous les MSN</option>';
+    msns.forEach(function(m) {
+      var sel = _filterMsn === String(m.id) ? ' selected' : '';
+      html += '<option value="' + esc(m.id) + '"' + sel + '>MSN ' + esc(m.id) +
+              (m.compagnie ? ' · ' + esc(m.compagnie) : '') + '</option>';
+    });
+    html += '</select>';
+    html += '<button class="btn btn-ghost btn-sm" id="pil-refresh">&#8635; Actualiser</button>';
+    html += '</div>';
+    html += '</div>';
+
+    // Barre KPIs
+    html += '<div class="pil-kpis">';
+    html += '<div class="pil-kpi"><div class="pil-kval">' + kpiActif +
+            '</div><div class="pil-klbl">stations actives</div></div>';
+    html += '<div class="pil-kpi"><div class="pil-kval pil-warn">' + kpiRetard +
+            '</div><div class="pil-klbl">en retard PPR</div></div>';
+    html += '<div class="pil-kpi"><div class="pil-kval pil-alert">' + kpiGap +
+            '</div><div class="pil-klbl">déficit RH</div></div>';
+    html += '</div>';
+
+    // Cartes MSN
+    var msnsToShow = _filterMsn
+      ? msns.filter(function(m){ return String(m.id) === _filterMsn; })
+      : msns;
+
+    if (msnsToShow.length === 0) {
+      html += '<div class="empty-state" style="margin-top:32px;">' +
+              '<p class="empty-state-message">Aucun MSN actif</p></div>';
+    }
+
+    msnsToShow.forEach(function(msn) {
+      var items = _computeLines(msn);
+      if (items.length === 0) return;
+
+      var hasAlert = items.some(function(i){ return i.gap > 0 || i.isRetard; });
+
+      html += '<div class="pil-card' + (hasAlert ? ' pil-card-alert' : '') + '">';
+
+      // En-tête carte
+      html += '<div class="pil-card-head">';
+      html += '<span class="pil-msn-id">MSN ' + esc(msn.id) + '</span>';
+      if (msn.compagnie) html += '<span class="pil-msn-comp">' + esc(msn.compagnie) + '</span>';
+      html += _badge(msn.statut);
+      html += '<span class="text-muted text-sm" style="margin-left:auto;">' +
+              esc(msn.avancement_pct || 0) + '% complété</span>';
+      html += '</div>';
+
+      // Tableau stations
+      html += '<div style="overflow-x:auto;">';
+      html += '<table class="pil-table"><thead><tr>';
+      html += '<th>Station</th><th>Statut</th><th>Fin PPR</th>';
+      html += '<th>Cycle (h)</th><th>H/j nécess.</th><th>Personnes affectées</th>';
+      html += '<th>Manque</th><th></th>';
+      html += '</tr></thead><tbody>';
+
+      items.forEach(function(item) {
+        var l   = item.line;
+        var gap = item.gap;
+        var rowCls = item.isRetard ? ' class="pil-row-retard"' : (gap > 0 ? ' class="pil-row-gap"' : '');
+
+        html += '<tr' + rowCls + '>';
+        html += '<td><strong>' + esc(l.station_id) + '</strong></td>';
+        html += '<td>' + _badge(l.statut) + '</td>';
+        html += '<td>' + esc(fmt(l.date_fin_ppr));
+        if (item.isRetard) html += ' <span class="badge badge-danger" style="font-size:.7rem;">retard</span>';
+        html += '</td>';
+        html += '<td>' + (item.tCycle > 0 ? item.tCycle + ' h' : '<span class="text-muted">—</span>') + '</td>';
+        html += '<td>' + (item.hNec > 0  ? item.hNec  + ' h/j' : '<span class="text-muted">—</span>') + '</td>';
+        // Personnes affectées aujourd'hui
+        html += '<td class="pil-cell-pers">';
+        if (item.persAff.length > 0) {
+          item.persAff.forEach(function(p) {
+            html += '<div class="pil-pers-chip">' + esc(p.nom) +
+                    ' <span class="pil-pers-h">(' + p.h + 'h)</span></div>';
+          });
+        } else {
+          html += '<span class="text-muted">—</span>';
+        }
+        html += '</td>';
+
+        // Manque en nombre de personnes
+        if (item.hNec === 0) {
+          html += '<td><span class="text-muted">—</span></td>';
+        } else if (gap > 0) {
+          html += '<td><span class="badge badge-danger">−' + item.persManq + ' pers.</span></td>';
+        } else {
+          html += '<td><span class="badge badge-success">OK</span></td>';
+        }
+
+        html += '<td><button class="btn btn-primary btn-xs pil-aff"' +
+                ' data-msn="' + esc(msn.id) + '" data-st="' + esc(l.station_id) + '">' +
+                '+ Affecter</button></td>';
+        html += '</tr>';
+      });
+
+      html += '</tbody></table></div>';
+      html += '</div>'; // pil-card
+    });
+
+    html += '</div>';
+    container.innerHTML = html;
+    _bind(container);
+  }
+
+  function _badge(s) {
+    var map = {
+      planifié:  'badge-muted',
+      en_cours:  'badge-info',
+      bloqué:    'badge-danger',
+      terminé:   'badge-success',
+      annulé:    'badge-muted'
+    };
+    return '<span class="badge ' + (map[s] || 'badge-muted') + '">' + esc(s || '—') + '</span>';
+  }
+
+  // ── Binding ───────────────────────────────────────────────
+
+  function _bind(container) {
+    var msnSel = container.querySelector('#pil-msn');
+    if (msnSel) msnSel.addEventListener('change', function() {
+      _filterMsn = this.value;
+      render(container);
+    });
+
+    var ref = container.querySelector('#pil-refresh');
+    if (ref) ref.addEventListener('click', function() { load(container); });
+
+    container.querySelectorAll('.pil-aff').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        _openAffModal(btn.getAttribute('data-msn'), btn.getAttribute('data-st'), container);
+      });
+    });
+  }
+
+  // ── Info opérateur ────────────────────────────────────────
+
+  function _personInfo(personneId) {
+    if (!personneId) return '';
+    var e = _effectifs.find(function(ef){ return String(ef.id) === String(personneId); });
+    if (!e) return '';
+
+    var today = isoToday();
+    var mois  = today.substring(0, 7);
+
+    var isFormation = String(e[mois] || '') === 'Formation';
+
+    var dejaAff = _affectations.filter(function(a) {
+      if (String(a.personne_id) !== String(personneId)) return false;
+      var d1 = String(a.date_debut || ''), d2 = String(a.date_fin || '');
+      return (!d1 || d1 <= today) && (!d2 || d2 >= today);
+    });
+
+    var counts = {};
+    _affectations.forEach(function(a) {
+      if (String(a.personne_id) !== String(personneId)) return;
+      var k = String(a.station_id);
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    var freqSt = Object.keys(counts)
+      .sort(function(a, b){ return counts[b] - counts[a]; })
+      .slice(0, 4);
+
+    var tauxPct = e.taux_dispo != null ? Math.round(parseFloat(e.taux_dispo) * 100) : 100;
+
+    var html = '<div class="aff-info-card">';
+    html += '<div class="aff-info-badges">';
+    if (isFormation) html += '<span class="badge badge-warning">En formation</span>';
+    if (dejaAff.length > 0) {
+      var already = dejaAff.map(function(a){ return 'MSN ' + a.msn_id + ' · ' + a.station_id; }).join(', ');
+      html += '<span class="badge badge-info" title="' + esc(already) + '">Déjà affecté · ' + esc(already) + '</span>';
+    }
+    if (e.type)  html += '<span class="badge badge-muted">' + esc(e.type) + '</span>';
+    if (e.quart) html += '<span class="badge badge-muted">Quart&nbsp;' + esc(e.quart) + '</span>';
+    if (tauxPct < 100) html += '<span class="badge badge-warning">' + tauxPct + '% dispo</span>';
+    html += '</div>';
+
+    if (freqSt.length > 0) {
+      html += '<div class="aff-info-freq">Stations habituelles : ' +
+              freqSt.map(function(s){ return '<strong>' + esc(s) + '</strong>'; }).join(' · ') + '</div>';
+    } else {
+      html += '<div class="aff-info-freq text-muted">Première affectation</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  // ── Modal affectation ─────────────────────────────────────
+
+  function _openAffModal(msnId, stId, container) {
+    var today = isoToday();
+    var cfg   = stationCfg(stId);
+    var ecId  = String(cfg.ec_id || '');
+
+    // Effectifs groupés par EC, même EC en premier
+    var byEc = {};
+    _effectifs.forEach(function(e) {
+      var ec = String(e.ec_id || 'Autre');
+      if (!byEc[ec]) byEc[ec] = [];
+      byEc[ec].push(e);
+    });
+    var ecOrder = Object.keys(byEc).sort(function(a, b) {
+      if (a === ecId) return -1;
+      if (b === ecId) return  1;
+      return a.localeCompare(b);
+    });
+
+    var effOpts = ecOrder.map(function(ec) {
+      var label = ec + (ec === ecId ? ' ★' : '');
+      var opts = byEc[ec].map(function(e) {
+        var nom = ((e.prenom || '') + ' ' + (e.nom || '')).trim() || String(e.id);
+        var mois = today.substring(0, 7);
+        var flag = String(e[mois] || '') === 'Formation' ? ' [Formation]' : '';
+        return '<option value="' + esc(e.id) + '">' + esc(nom) + esc(flag) + '</option>';
+      }).join('');
+      return '<optgroup label="' + esc(label) + '">' + opts + '</optgroup>';
+    }).join('');
+
+    var defaultH = parseFloat(cfg.temps_effectif_quart_h) || 7.5;
+
+    var body =
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">MSN</label>' +
+        '<input class="form-input" type="text" value="MSN ' + esc(msnId) + '" readonly /></div>' +
+        '<div class="form-group"><label class="form-label">Station</label>' +
+        '<input class="form-input" type="text" value="' + esc(stId) + '" readonly /></div>' +
+      '</div>' +
+      '<div class="form-group"><label class="form-label">Personne *</label>' +
+      '<select class="form-input" id="paff-p"><option value="">— Choisir —</option>' + effOpts + '</select>' +
+      '<div id="paff-info"></div></div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">Date début *</label>' +
+        '<input class="form-input" type="date" id="paff-d1" value="' + today + '" /></div>' +
+        '<div class="form-group"><label class="form-label">Date fin</label>' +
+        '<input class="form-input" type="date" id="paff-d2" value="' + today + '" /></div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">Heures / jour</label>' +
+        '<input class="form-input" type="number" id="paff-h" min="0.5" max="24" step="0.5"' +
+        ' value="' + defaultH + '" /></div>' +
+        '<div class="form-group"><label class="form-label">Notes</label>' +
+        '<input class="form-input" type="text" id="paff-n" placeholder="Optionnel" /></div>' +
+      '</div>';
+
+    var footer =
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="paff-save">Enregistrer</button>';
+
+    UI.showModal('Affecter — MSN ' + esc(msnId) + ' · ' + esc(stId), body, footer);
+
+    setTimeout(function() {
+      var pSel    = document.getElementById('paff-p');
+      var infoDiv = document.getElementById('paff-info');
+      if (pSel && infoDiv) {
+        pSel.addEventListener('change', function() {
+          infoDiv.innerHTML = _personInfo(this.value);
+        });
+      }
+
+      var saveBtn = document.getElementById('paff-save');
+      if (!saveBtn) return;
+      saveBtn.addEventListener('click', function() {
+        var p  = document.getElementById('paff-p').value;
+        var d1 = document.getElementById('paff-d1').value;
+        var d2 = document.getElementById('paff-d2').value;
+        var h  = parseFloat(document.getElementById('paff-h').value) || 7.5;
+        var n  = document.getElementById('paff-n').value;
+
+        if (!p || !d1) {
+          App.toast('Personne et date de début requis', 'warning');
+          return;
+        }
+        saveBtn.disabled = true;
+        App.call('saveAffectation', {
+          personne_id: p, msn_id: msnId, station_id: stId,
+          date_debut: d1, date_fin: d2 || d1,
+          heures_jour: h, notes: n
+        }, function() {
+          UI.hideModal();
+          App.toast('Affectation enregistrée', 'success');
+          load(container);
+        }, function(err) {
+          saveBtn.disabled = false;
+          App.toast('Erreur : ' + (err || ''), 'error');
+        });
+      });
+    }, 50);
+  }
+
+  // ── Point d'entrée ────────────────────────────────────────
+
+  function renderEntry(container) {
+    if (!App.hasPermission('voir_pilotage')) {
+      container.innerHTML = '<div class="empty-state" style="margin-top:60px;"><p class="empty-state-message">Accès refusé</p></div>';
+      return;
+    }
+    load(container);
+  }
+
+  return { render: renderEntry };
+
+})();
+</script>
+
+<style>
+/* ── page-pilotage ── */
+.page-pilotage { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
+
+.pil-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.pil-title { font-size: 1.1rem; font-weight: 700; margin: 0; }
+.pil-toolbar-right { display: flex; align-items: center; gap: 8px; }
+
+.pil-kpis { display: flex; gap: 12px; flex-wrap: wrap; }
+.pil-kpi {
+  background: var(--surface-2); border-radius: 8px; padding: 12px 20px;
+  display: flex; flex-direction: column; align-items: center; min-width: 110px;
+  border: 1px solid var(--border);
+}
+.pil-kval  { font-size: 1.8rem; font-weight: 700; color: var(--text); line-height: 1; }
+.pil-klbl  { font-size: .75rem; color: var(--muted); margin-top: 4px; text-align: center; }
+.pil-warn  { color: #f59e0b; }
+.pil-alert { color: #ef4444; }
+
+.pil-card {
+  background: var(--surface-1, var(--surface)); border-radius: 10px;
+  border: 1px solid var(--border); overflow: hidden;
+}
+.pil-card-alert { border-color: rgba(239,68,68,0.35); }
+
+.pil-card-head {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  background: var(--surface-2); border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.pil-msn-id   { font-weight: 700; font-size: 1rem; }
+.pil-msn-comp { color: var(--muted); font-size: .85rem; }
+
+.pil-table { border-collapse: collapse; width: 100%; min-width: 600px; }
+.pil-table th, .pil-table td {
+  border-bottom: 1px solid var(--border); padding: 8px 12px;
+  font-size: .85rem; vertical-align: middle;
+}
+.pil-table thead th  { background: var(--surface-2); font-weight: 600; }
+.pil-table tbody tr:hover { background: var(--surface-2); }
+
+.pil-row-retard { background: rgba(239,68,68,0.06); }
+.pil-row-gap    { background: rgba(245,158,11,0.06); }
+
+.btn-xs { padding: 3px 10px !important; font-size: .75rem !important; }
+
+.pil-cell-pers { min-width: 140px; }
+.pil-pers-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 4px; padding: 2px 7px; font-size: .78rem;
+  margin: 1px 0; white-space: nowrap;
+}
+.pil-pers-h { color: var(--muted); font-size: .72rem; }
+
+.aff-info-card {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 8px 12px; margin-top: 6px; font-size: .82rem;
+}
+.aff-info-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.aff-info-freq { color: var(--muted); font-size: .8rem; }
+</style>

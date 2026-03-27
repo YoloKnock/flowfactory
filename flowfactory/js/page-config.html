@@ -1,0 +1,132 @@
+<script>
+// ============================================================
+// page-config.html — Configuration de l'usine
+// ============================================================
+
+var PageConfig = (function() {
+  'use strict';
+
+  function init() {
+    var container = document.getElementById('page-container');
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div><div class="page-title">Configuration</div><div class="page-subtitle">Paramètres généraux de l\'usine</div></div>' +
+      '</div>' +
+      '<div style="max-width:600px;">' +
+        '<div class="card">' +
+          '<div class="card-header"><div class="card-title">Identité de l\'usine</div></div>' +
+          '<div id="config-form-container">' + UI.spinner() + '</div>' +
+        '</div>' +
+        '<div class="card mt-4">' +
+          '<div class="card-header"><div class="card-title">Export</div></div>' +
+          '<p class="text-muted text-sm" style="margin-bottom:16px;">Génère un rapport complet dans un nouveau fichier Google Sheets : Résumé des KPIs, Produits (avec retards calculés), Suivi des opérations, Incidents et Ateliers par agence.</p>' +
+          '<button class="btn btn-primary" id="btn-export">&#x21E9; Générer le rapport</button>' +
+        '</div>' +
+        '<div class="card mt-4">' +
+          '<div class="card-header"><div class="card-title">Maintenance</div></div>' +
+          '<p class="text-muted text-sm" style="margin-bottom:12px;">Migre la base de données vers la dernière version du schéma (agences, nouvelles colonnes…). Sans effet sur les données existantes.</p>' +
+          '<button class="btn btn-secondary" id="btn-migrate">Migrer les données</button>' +
+          '<hr style="margin:16px 0;border:none;border-top:1px solid var(--border);">' +
+          '<p class="text-muted text-sm" style="margin-bottom:12px;">Réinitialise toutes les données et charge un jeu de données fictif pour la démonstration.</p>' +
+          '<button class="btn btn-secondary" id="btn-demo-data">Charger les données de démo</button>' +
+          '<button class="btn btn-secondary" id="btn-init-sheets" style="margin-left:10px;">Initialiser les feuilles</button>' +
+        '</div>' +
+      '</div>';
+
+    // Charge la config actuelle
+    google.script.run
+      .withSuccessHandler(renderForm)
+      .withFailureHandler(function(e) {
+        document.getElementById('config-form-container').innerHTML =
+          '<p class="text-muted">Erreur : ' + e.message + '</p>';
+      })
+      .getConfig();
+
+    document.getElementById('btn-export').addEventListener('click', onExport);
+    document.getElementById('btn-migrate').addEventListener('click', onMigrate);
+    document.getElementById('btn-demo-data').addEventListener('click', onLoadDemo);
+    document.getElementById('btn-init-sheets').addEventListener('click', onInitSheets);
+  }
+
+  function renderForm(config) {
+    var html =
+      '<div class="form-group"><label class="form-label">Nom de l\'usine</label>' +
+      '<input type="text" id="cfg-nom" class="form-input" value="' + (config.nom_usine || '') + '"></div>' +
+      '<div class="form-group"><label class="form-label">Type de produit</label>' +
+      '<input type="text" id="cfg-produit" class="form-input" value="' + (config.type_produit || '') + '" placeholder="ex: Avion, Voiture..."></div>' +
+      '<div class="form-group"><label class="form-label">Label numéro de série</label>' +
+      '<input type="text" id="cfg-serie" class="form-input" value="' + (config.label_numero_serie || '') + '" placeholder="ex: MSN, VIN..."></div>' +
+      '<div class="form-group"><label class="form-label">Unité de temps</label>' +
+      UI.buildSelect('cfg-unite', [
+        {value:'j',   label:'Jours (j)'},
+        {value:'h',   label:'Heures (h)'},
+        {value:'min', label:'Minutes (min)'},
+        {value:'s',   label:'Secondes (s)'}
+      ], config.unite_temps || 'j', null) +
+      '<p class="text-muted text-xs" style="margin-top:4px;">Unité affichée pour saisir et voir les temps de production et de transfert (stockés en jours en interne).</p></div>' +
+      '<button class="btn btn-primary" id="btn-save-config">Enregistrer</button>';
+
+    document.getElementById('config-form-container').innerHTML = html;
+    document.getElementById('btn-save-config').addEventListener('click', onSave);
+  }
+
+  function onSave() {
+    var btn = document.getElementById('btn-save-config');
+    UI.btnLoading(btn);
+    var configObj = {
+      nom_usine: document.getElementById('cfg-nom').value.trim(),
+      type_produit: document.getElementById('cfg-produit').value.trim(),
+      label_numero_serie: document.getElementById('cfg-serie').value.trim(),
+      unite_temps: document.getElementById('cfg-unite').value
+    };
+    google.script.run
+      .withSuccessHandler(function() { UI.btnReset(btn); App.toast('Configuration enregistrée.', 'success'); })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      .saveConfig(configObj);
+  }
+
+  function onExport() {
+    var btn = document.getElementById('btn-export');
+    UI.btnLoading(btn);
+    google.script.run
+      .withSuccessHandler(function(r) {
+        UI.btnReset(btn);
+        App.toast('Rapport généré !', 'success');
+        window.open(r.url, '_blank');
+      })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      .generateReport();
+  }
+
+  function onLoadDemo() {
+    UI.confirm('Cette action effacera toutes les données existantes et les remplacera par des données de démonstration. Continuer ?', function() {
+      var btn = document.getElementById('btn-demo-data');
+      UI.btnLoading(btn);
+      google.script.run
+        .withSuccessHandler(function(r) { UI.btnReset(btn); App.toast(r.message, 'success'); })
+        .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+        .loadDemoData();
+    });
+  }
+
+  function onMigrate() {
+    var btn = document.getElementById('btn-migrate');
+    UI.btnLoading(btn);
+    google.script.run
+      .withSuccessHandler(function() { UI.btnReset(btn); App.toast('Migration terminée. Rechargez la page Ateliers.', 'success'); })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      .migrateSheets();
+  }
+
+  function onInitSheets() {
+    var btn = document.getElementById('btn-init-sheets');
+    UI.btnLoading(btn);
+    google.script.run
+      .withSuccessHandler(function(r) { UI.btnReset(btn); App.toast(r.message, 'success'); })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      .initSheets();
+  }
+
+  return { init: init };
+})();
+</script>

@@ -1,0 +1,295 @@
+<script>
+// ============================================================
+// page-usines.html — Gestion des agences (multi-usines)
+// ============================================================
+
+var PageUsines = (function() {
+  'use strict';
+
+  var _usines      = [];
+  var _utilisateurs = [];
+  var _roles       = [];
+
+  var COLORS = [
+    '#3B82F6', '#10B981', '#F59E0B', '#EF4444',
+    '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16',
+    '#F97316', '#6366F1'
+  ];
+
+  function init() {
+    var container = document.getElementById('page-container');
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Agences</div>' +
+          '<div class="page-subtitle">Créez des agences et assignez qui peut y accéder</div>' +
+        '</div>' +
+        (App.hasPermission('configurer_usine')
+          ? '<button class="btn btn-primary" id="btn-add-usine">+ Nouvelle agence</button>'
+          : '') +
+      '</div>' +
+      '<div id="usines-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px;">' + UI.spinner() + '</div>' +
+      (App.hasPermission('gerer_utilisateurs')
+        ? '<div class="card"><div class="card-header"><div class="card-title">Accès par utilisateur</div></div>' +
+          '<div id="users-table">' + UI.spinner() + '</div></div>'
+        : '');
+
+    if (App.hasPermission('configurer_usine')) {
+      document.getElementById('btn-add-usine').addEventListener('click', function() { openUsineModal(null); });
+    }
+    loadData();
+  }
+
+  function loadData() {
+    var pending = App.hasPermission('gerer_utilisateurs') ? 3 : 1;
+    function done() { pending--; if (pending === 0) render(); }
+
+    google.script.run
+      .withSuccessHandler(function(d) { _usines = d; done(); })
+      .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+      .getUsines();
+
+    if (App.hasPermission('gerer_utilisateurs')) {
+      App.cachedRun('getUtilisateurs', function(d) { _utilisateurs = d; done(); }, function(e) { App.toast(e.message, 'error'); });
+      App.cachedRun('getRoles',        function(d) { _roles = d;        done(); }, function(e) { App.toast(e.message, 'error'); });
+    }
+  }
+
+  function render() {
+    renderGrid();
+    if (App.hasPermission('gerer_utilisateurs')) renderUsersTable();
+  }
+
+  function renderGrid() {
+    var el = document.getElementById('usines-grid');
+    if (!el) return;
+
+    if (!_usines.length) {
+      el.innerHTML = '<div style="grid-column:1/-1;">' + UI.emptyState('Aucune agence créée. Cliquez sur "+ Nouvelle agence" pour commencer.') + '</div>';
+      return;
+    }
+
+    var html = '';
+    _usines.forEach(function(u) {
+      var col = u.couleur || '#3B82F6';
+      html +=
+        '<div class="card" style="border-left:4px solid ' + col + ';">' +
+          '<div class="card-header">' +
+            '<div style="display:flex;align-items:center;gap:10px;">' +
+              '<span style="width:12px;height:12px;border-radius:50%;background:' + col + ';display:inline-block;flex-shrink:0;"></span>' +
+              '<div class="card-title">' + escHtml(u.nom) + '</div>' +
+            '</div>' +
+            (App.hasPermission('configurer_usine')
+              ? '<div style="display:flex;gap:6px;">' +
+                  '<button class="btn btn-ghost btn-sm" onclick="PageUsines._edit(' + parseInt(u.id) + ')">✎ Modifier</button>' +
+                  '<button class="btn btn-danger btn-sm" onclick="PageUsines._delete(' + parseInt(u.id) + ')">✕</button>' +
+                '</div>'
+              : '') +
+          '</div>' +
+          '<div style="font-size:12px;color:var(--text-muted);">ID : ' + parseInt(u.id) + '</div>' +
+        '</div>';
+    });
+    el.innerHTML = html;
+  }
+
+  function renderUsersTable() {
+    var el = document.getElementById('users-table');
+    if (!el || !_utilisateurs.length) return;
+
+    var html = '<table><thead><tr><th>Email</th><th>Rôle</th><th>Agences accessibles</th><th></th></tr></thead><tbody>';
+
+    _utilisateurs.forEach(function(u) {
+      var role = _roles.find(function(r) { return parseInt(r.id) === parseInt(u.role_id); });
+      var roleNom = role ? role.nom : '#' + u.role_id;
+      var usinesLabel = _labelUsines(u.usines_assignees);
+
+      html +=
+        '<tr>' +
+          '<td style="font-size:12px;">' + escHtml(u.email) + '</td>' +
+          '<td>' + escHtml(roleNom) + '</td>' +
+          '<td>' + usinesLabel + '</td>' +
+          '<td>' +
+            '<button class="btn btn-ghost btn-sm" onclick="PageUsines._assignUsines(\'' + escHtml(u.email) + '\')">Modifier</button>' +
+          '</td>' +
+        '</tr>';
+    });
+
+    html += '</tbody></table>';
+    el.innerHTML = html;
+  }
+
+  function _labelUsines(usinesAssignees) {
+    if (!usinesAssignees || usinesAssignees === 'toutes') {
+      return '<span style="font-size:11px;color:var(--accent);">Toutes</span>';
+    }
+    var ids = [];
+    try { ids = typeof usinesAssignees === 'string' ? JSON.parse(usinesAssignees) : usinesAssignees; } catch(e) { return escHtml(String(usinesAssignees)); }
+    if (!ids.length) return '<span style="color:var(--text-muted);font-size:11px;">Aucune</span>';
+    return ids.map(function(id) {
+      var u = _usines.find(function(x) { return parseInt(x.id) === parseInt(id); });
+      if (!u) return '<span style="font-size:11px;color:var(--text-muted);">#' + id + '</span>';
+      var col = u.couleur || '#3B82F6';
+      return '<span style="font-size:11px;padding:2px 6px;border-radius:8px;border:1px solid ' + col + '44;color:' + col + ';background:' + col + '18;margin-right:4px;">' + escHtml(u.nom) + '</span>';
+    }).join('');
+  }
+
+  // ── Modals ─────────────────────────────────────────────────
+
+  function openUsineModal(usine) {
+    var isEdit = !!usine;
+    var currentColor = usine ? (usine.couleur || '#3B82F6') : COLORS[_usines.length % COLORS.length];
+
+    var colorPickers = COLORS.map(function(c) {
+      return '<span onclick="PageUsines._pickColor(\'' + c + '\')" ' +
+        'style="display:inline-block;width:24px;height:24px;border-radius:50%;background:' + c + ';cursor:pointer;margin:3px;' +
+        'border:3px solid ' + (c === currentColor ? '#fff' : 'transparent') + ';box-sizing:border-box;" ' +
+        'id="color-' + c.replace('#','') + '"></span>';
+    }).join('');
+
+    var body =
+      '<div class="form-group">' +
+        '<label class="form-label">Nom de l\'agence *</label>' +
+        '<input type="text" id="usine-nom" class="form-input" value="' + (usine ? escHtml(usine.nom) : '') + '" placeholder="ex : Bordeaux, Paris Nord...">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">Couleur</label>' +
+        '<input type="hidden" id="usine-color" value="' + currentColor + '">' +
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:2px;">' + colorPickers + '</div>' +
+      '</div>';
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-save-usine">' + (isEdit ? 'Enregistrer' : 'Créer') + '</button>';
+
+    App.openModal(isEdit ? 'Modifier l\'agence' : 'Nouvelle agence', body, footer);
+    setTimeout(function() {
+      document.getElementById('btn-save-usine').addEventListener('click', function() {
+        var nom = document.getElementById('usine-nom').value.trim();
+        if (!nom) { App.toast('Le nom est requis.', 'error'); return; }
+        var btn = this;
+        UI.btnLoading(btn);
+        var data = {
+          nom: nom,
+          couleur: document.getElementById('usine-color').value
+        };
+        if (isEdit) data.id = usine.id;
+        google.script.run
+          .withSuccessHandler(function() {
+            App.closeModal();
+            App.toast(isEdit ? 'Agence modifiée.' : 'Agence créée.', 'success');
+            App.invalidateCache();
+            loadData();
+            // Met à jour le filtre sidebar
+            google.script.run.withSuccessHandler(function(usinesData) {
+              App.getState().usines = usinesData;
+              App.refreshUsineFilter();
+            }).getUsines();
+          })
+          .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+          .saveUsine(data);
+      });
+    }, 50);
+  }
+
+  function openAssignModal(email) {
+    var user = _utilisateurs.find(function(u) { return u.email === email; });
+    if (!user) return;
+
+    var currentIds = [];
+    var allAccess = true;
+    try {
+      if (user.usines_assignees && user.usines_assignees !== 'toutes') {
+        currentIds = typeof user.usines_assignees === 'string'
+          ? JSON.parse(user.usines_assignees)
+          : user.usines_assignees;
+        allAccess = false;
+      }
+    } catch(e) {}
+
+    var body =
+      '<div style="margin-bottom:12px;font-size:13px;color:var(--text-muted);">' + escHtml(email) + '</div>' +
+      '<label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;cursor:pointer;font-size:13px;">' +
+        '<input type="checkbox" id="assign-all" ' + (allAccess ? 'checked' : '') + ' style="width:16px;height:16px;">' +
+        'Accès à toutes les agences' +
+      '</label>' +
+      '<div id="assign-checkboxes" style="display:' + (allAccess ? 'none' : 'flex') + ';flex-direction:column;gap:8px;">';
+
+    _usines.forEach(function(u) {
+      var col = u.couleur || '#3B82F6';
+      var checked = currentIds.indexOf(parseInt(u.id)) !== -1 || currentIds.indexOf(String(u.id)) !== -1;
+      body +=
+        '<label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:8px;background:var(--bg-base);border-radius:6px;">' +
+          '<input type="checkbox" class="assign-chk" value="' + parseInt(u.id) + '" ' + (checked ? 'checked' : '') + ' style="width:16px;height:16px;">' +
+          '<span style="width:10px;height:10px;border-radius:50%;background:' + col + ';display:inline-block;"></span>' +
+          '<span style="font-size:13px;">' + escHtml(u.nom) + '</span>' +
+        '</label>';
+    });
+    body += '</div>';
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-save-assign">Enregistrer</button>';
+
+    App.openModal('Accès agences — ' + email, body, footer);
+    setTimeout(function() {
+      document.getElementById('assign-all').addEventListener('change', function() {
+        document.getElementById('assign-checkboxes').style.display = this.checked ? 'none' : 'flex';
+      });
+      document.getElementById('btn-save-assign').addEventListener('click', function() {
+        var btn = this;
+        UI.btnLoading(btn);
+        var allChecked = document.getElementById('assign-all').checked;
+        var val;
+        if (allChecked) {
+          val = 'toutes';
+        } else {
+          val = Array.from(document.querySelectorAll('.assign-chk:checked')).map(function(el) { return parseInt(el.value); });
+        }
+        google.script.run
+          .withSuccessHandler(function() {
+            App.closeModal();
+            App.toast('Accès mis à jour.', 'success');
+            App.invalidateCache(['getUtilisateurs']);
+            loadData();
+          })
+          .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+          .updateUserUsines(email, val);
+      });
+    }, 50);
+  }
+
+  function escHtml(str) {
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  return {
+    init: init,
+    _edit: function(id) {
+      var u = _usines.find(function(x) { return parseInt(x.id) === id; });
+      if (u) openUsineModal(u);
+    },
+    _delete: function(id) {
+      UI.confirm('Supprimer cette agence ? Les produits assignés ne seront pas supprimés.', function() {
+        google.script.run
+          .withSuccessHandler(function() {
+            App.toast('Agence supprimée.', 'success');
+            App.invalidateCache();
+            // Réinitialise le filtre si c'était l'agence active
+            if (App.getCurrentUsine() === id) App.setCurrentUsine(null);
+            loadData();
+          })
+          .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+          .deleteUsine(id);
+      });
+    },
+    _assignUsines: function(email) { openAssignModal(email); },
+    _pickColor: function(color) {
+      document.getElementById('usine-color').value = color;
+      COLORS.forEach(function(c) {
+        var el = document.getElementById('color-' + c.replace('#',''));
+        if (el) el.style.borderColor = (c === color) ? '#fff' : 'transparent';
+      });
+    }
+  };
+})();
+</script>

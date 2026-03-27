@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FlowFactory</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap" rel="stylesheet" />
+  <?!= include('css/styles') ?>
+</head>
+<body>
+
+  <!-- Écran de chargement initial -->
+  <div id="loading-screen">
+    <div class="loading-content">
+      <div class="loading-logo">
+        <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect width="40" height="40" rx="10" fill="#0ea5e9"/>
+          <path d="M10 28 L20 12 L30 28" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <path d="M14 22 L26 22" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+        <span class="loading-logo-text">FlowFactory</span>
+      </div>
+      <div class="spinner" id="loading-spinner"></div>
+      <p class="loading-label">Chargement&hellip;</p>
+    </div>
+  </div>
+
+  <!-- Conteneur principal de l'app (masqué jusqu'à init) -->
+  <div id="app" style="display:none;">
+
+    <!-- Sidebar -->
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-logo">
+          <svg width="28" height="28" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect width="40" height="40" rx="10" fill="#0ea5e9"/>
+            <path d="M10 28 L20 12 L30 28" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            <path d="M14 22 L26 22" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+          </svg>
+          <span class="sidebar-logo-text">FlowFactory</span>
+        </div>
+        <button id="sidebar-toggle" class="sidebar-toggle-btn" aria-label="Fermer le menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <nav id="sidebar-nav" class="sidebar-nav">
+        <!-- Rempli dynamiquement par App.renderSidebar() -->
+      </nav>
+
+      <div class="sidebar-footer" id="sidebar-footer">
+        <!-- Rempli dynamiquement par App.renderSidebar() -->
+      </div>
+    </aside>
+
+    <!-- Overlay pour fermer la sidebar sur mobile -->
+    <div id="sidebar-overlay" class="sidebar-overlay"></div>
+
+    <!-- Contenu principal -->
+    <main id="main-content">
+      <!-- Topbar mobile -->
+      <div class="topbar" id="topbar">
+        <button id="hamburger-btn" class="hamburger-btn" aria-label="Ouvrir le menu">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+        <div class="topbar-title" id="topbar-title">FlowFactory</div>
+      </div>
+
+      <!-- Zone de contenu de la page active -->
+      <div id="page-content">
+        <!-- Pages chargées dynamiquement ici -->
+      </div>
+    </main>
+  </div>
+
+  <!-- Conteneur des toasts -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Modal global -->
+  <div id="modal-overlay" class="modal-overlay" style="display:none;">
+    <div class="modal" id="modal-box" role="dialog" aria-modal="true">
+      <div class="modal-header" id="modal-header">
+        <h2 id="modal-title"></h2>
+        <button class="modal-close-btn" id="modal-close-btn" aria-label="Fermer">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Spinner global (overlay plein écran) -->
+  <div id="global-spinner" class="global-spinner" style="display:none;">
+    <div class="spinner"></div>
+  </div>
+
+  <!-- JS : ordre important, app en premier, puis composants, puis pages -->
+  <?!= include('js/app') ?>
+  <?!= include('js/components') ?>
+  <?!= include('js/page-dashboard') ?>
+  <?!= include('js/page-gantt') ?>
+  <?!= include('js/page-planning') ?>
+  <?!= include('js/page-stations') ?>
+  <?!= include('js/page-etp') ?>
+  <?!= include('js/page-incidents') ?>
+  <?!= include('js/page-ts') ?>
+  <?!= include('js/page-queue') ?>
+  <?!= include('js/page-effectifs') ?>
+  <?!= include('js/page-capacite') ?>
+  <?!= include('js/page-equipe') ?>
+  <?!= include('js/page-pilotage') ?>
+  <?!= include('js/page-production') ?>
+  <?!= include('js/page-alertes') ?>
+  <?!= include('js/page-rh') ?>
+  <?!= include('js/page-admin') ?>
+
+  <script>
+    // Démarrage de l'application
+    (function () {
+      // Hamburger / sidebar mobile
+      var hamburgerBtn = document.getElementById('hamburger-btn');
+      var sidebarToggle = document.getElementById('sidebar-toggle');
+      var sidebar       = document.getElementById('sidebar');
+      var overlay       = document.getElementById('sidebar-overlay');
+
+      function openSidebar() {
+        sidebar.classList.add('sidebar-open');
+        overlay.classList.add('active');
+      }
+      function closeSidebar() {
+        sidebar.classList.remove('sidebar-open');
+        overlay.classList.remove('active');
+      }
+
+      if (hamburgerBtn) hamburgerBtn.addEventListener('click', openSidebar);
+      if (sidebarToggle) sidebarToggle.addEventListener('click', closeSidebar);
+      if (overlay) overlay.addEventListener('click', closeSidebar);
+
+      // Modal : bouton fermer
+      var modalCloseBtn = document.getElementById('modal-close-btn');
+      if (modalCloseBtn) modalCloseBtn.addEventListener('click', function () { UI.hideModal(); });
+
+      // Fermer la modal en cliquant sur l'overlay
+      var modalOverlay = document.getElementById('modal-overlay');
+      if (modalOverlay) {
+        modalOverlay.addEventListener('click', function (e) {
+          if (e.target === modalOverlay) UI.hideModal();
+        });
+      }
+
+      // Appel initial au backend pour charger la configuration
+      google.script.run
+        .withSuccessHandler(App.init)
+        .withFailureHandler(App.onError)
+        .getAppConfig();
+    })();
+  </script>
+
+</body>
+</html>

@@ -1,0 +1,628 @@
+<script>
+// ============================================================
+// page-ts.html — Gestion des Travaux Supplémentaires (TS)
+// Travaux planifiés : modifications, réparations, inspections
+// ============================================================
+
+var PageTS = (function () {
+  'use strict';
+
+  // ─── État local ───────────────────────────────────────────
+  var _ts      = [];   // liste complète des TS
+  var _msnList = [];   // liste des MSNs pour labels et select
+
+  var _filterStatut   = '';
+  var _filterType     = '';
+  var _filterEc       = '';
+  var _filterMsn      = '';
+  var _search         = '';
+
+  // ─── Utilitaires ─────────────────────────────────────────
+
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function todayIso() {
+    var d  = new Date();
+    var mm = d.getMonth() + 1;
+    var dd = d.getDate();
+    return d.getFullYear() + '-' + (mm < 10 ? '0' : '') + mm + '-' + (dd < 10 ? '0' : '') + dd;
+  }
+
+  function typeBadge(t) {
+    var map = {
+      modification: 'badge-info',
+      reparation:   'badge-warning',
+      inspection:   'badge-muted',
+      autre:        'badge-muted'
+    };
+    var labels = {
+      modification: 'Modification',
+      reparation:   'Réparation',
+      inspection:   'Inspection',
+      autre:        'Autre'
+    };
+    return '<span class="badge ' + (map[t] || 'badge-muted') + '">' + esc(labels[t] || t || '—') + '</span>';
+  }
+
+  function statutBadge(s) {
+    var map = {
+      en_attente: 'badge-muted',
+      en_cours:   'badge-warning',
+      termine:    'badge-success'
+    };
+    var labels = {
+      en_attente: 'En attente',
+      en_cours:   'En cours',
+      termine:    'Terminé'
+    };
+    return '<span class="badge ' + (map[s] || 'badge-muted') + '">' + esc(labels[s] || s || '—') + '</span>';
+  }
+
+  function prioriteBadge(p) {
+    var map = {
+      critique: 'badge-danger',
+      haute:    'badge-warning',
+      normale:  'badge-info',
+      basse:    'badge-muted'
+    };
+    var labels = {
+      critique: 'Critique',
+      haute:    'Haute',
+      normale:  'Normale',
+      basse:    'Basse'
+    };
+    return '<span class="badge ' + (map[p] || 'badge-muted') + '">' + esc(labels[p] || p || '—') + '</span>';
+  }
+
+  function stationLabel(stationId) {
+    var st = (App.state.stations || []).find(function (s) { return String(s.id) === String(stationId); });
+    return st ? esc(st.id) : esc(stationId || '—');
+  }
+
+  function msnLabel(msnId) {
+    var m = _msnList.find(function (x) { return String(x.id) === String(msnId); });
+    return m ? esc(String(m.id)) : esc(String(msnId || '—'));
+  }
+
+  // Ordre de tri des statuts pour affichage : en_cours > en_attente > termine
+  var STATUT_ORDER = { en_cours: 0, en_attente: 1, termine: 2 };
+
+  // ─── Statistiques rapides ──────────────────────────────────
+
+  function computeStats() {
+    var actifs    = _ts.filter(function (t) { return t.statut === 'en_attente' || t.statut === 'en_cours'; });
+    var impactH   = actifs.reduce(function (sum, t) { return sum + (parseFloat(t.impact_h) || 0); }, 0);
+    var critiques = actifs.filter(function (t) { return t.priorite === 'critique' || t.priorite === 'haute'; }).length;
+    return { total: actifs.length, impactH: impactH, critiques: critiques };
+  }
+
+  // ─── Render principal ─────────────────────────────────────
+
+  function render(container) {
+    var canEdit = App.hasPermission('editer_ts');
+    var stats   = computeStats();
+
+    container.innerHTML =
+      // En-tête
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Travaux Supplémentaires</div>' +
+          '<div class="page-subtitle">Travaux planifiés impactant le temps cycle</div>' +
+        '</div>' +
+        '<div class="page-actions">' +
+          (canEdit
+            ? '<button class="btn btn-primary" id="btn-add-ts">' +
+                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
+                'Déclarer un TS</button>'
+            : '') +
+        '</div>' +
+      '</div>' +
+
+      // Cartes KPI
+      '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;">' +
+        '<div class="card" style="padding:16px 20px;">' +
+          '<div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">TS actifs</div>' +
+          '<div style="font-size:28px;font-weight:700;color:var(--accent);">' + stats.total + '</div>' +
+          '<div style="font-size:12px;color:var(--muted);margin-top:2px;">en attente ou en cours</div>' +
+        '</div>' +
+        '<div class="card" style="padding:16px 20px;">' +
+          '<div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">Impact total</div>' +
+          '<div style="font-size:28px;font-weight:700;color:var(--warning);">' + stats.impactH.toFixed(1) + ' h</div>' +
+          '<div style="font-size:12px;color:var(--muted);margin-top:2px;">sur les TS actifs</div>' +
+        '</div>' +
+        '<div class="card" style="padding:16px 20px;">' +
+          '<div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">Priorité haute / critique</div>' +
+          '<div style="font-size:28px;font-weight:700;color:' + (stats.critiques > 0 ? 'var(--danger)' : 'var(--success)') + ';">' + stats.critiques + '</div>' +
+          '<div style="font-size:12px;color:var(--muted);margin-top:2px;">TS nécessitant attention</div>' +
+        '</div>' +
+      '</div>' +
+
+      // Barre de filtres
+      '<div class="card mb-4" style="padding:14px 16px;">' +
+        '<div style="display:grid;grid-template-columns:1fr auto auto auto auto auto;gap:10px;align-items:center;">' +
+          '<input type="search" id="ts-filter-search" placeholder="Rechercher dans la description…" ' +
+            'style="padding:7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+          '<select id="ts-filter-statut" style="padding:7px 32px 7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+            '<option value="">Tous les statuts</option>' +
+            '<option value="en_attente">En attente</option>' +
+            '<option value="en_cours">En cours</option>' +
+            '<option value="termine">Terminé</option>' +
+          '</select>' +
+          '<select id="ts-filter-type" style="padding:7px 32px 7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+            '<option value="">Tous les types</option>' +
+            '<option value="modification">Modification</option>' +
+            '<option value="reparation">Réparation</option>' +
+            '<option value="inspection">Inspection</option>' +
+            '<option value="autre">Autre</option>' +
+          '</select>' +
+          '<select id="ts-filter-ec" style="padding:7px 32px 7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+            '<option value="">Tous les ECs</option>' +
+            buildEcOptions() +
+          '</select>' +
+          '<select id="ts-filter-msn" style="padding:7px 32px 7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+            '<option value="">Tous les MSN</option>' +
+            buildMsnOptions() +
+          '</select>' +
+          '<button class="btn btn-ghost btn-sm" id="ts-btn-refresh">' +
+            '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>' +
+            'Rafraîchir</button>' +
+        '</div>' +
+      '</div>' +
+
+      // Zone tableau
+      '<div class="card" id="ts-card-table">' +
+        '<div id="ts-table-content">' +
+          '<div style="display:flex;justify-content:center;padding:48px;"><div class="spinner"></div></div>' +
+        '</div>' +
+      '</div>';
+
+    // Listeners filtres
+    var filterIds = ['ts-filter-search', 'ts-filter-statut', 'ts-filter-type', 'ts-filter-ec', 'ts-filter-msn'];
+    filterIds.forEach(function (fid) {
+      var el = container.querySelector('#' + fid);
+      if (!el) return;
+      el.addEventListener('input',  onFilterChange);
+      el.addEventListener('change', onFilterChange);
+    });
+
+    var refreshBtn = container.querySelector('#ts-btn-refresh');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        var tableContent = document.getElementById('ts-table-content');
+        if (tableContent) tableContent.innerHTML = '<div style="display:flex;justify-content:center;padding:48px;"><div class="spinner"></div></div>';
+        loadTS(canEdit, true);
+      });
+    }
+
+    if (canEdit) {
+      var addBtn = container.querySelector('#btn-add-ts');
+      if (addBtn) addBtn.addEventListener('click', function () { openTSModal(null, canEdit); });
+    }
+
+    loadTS(canEdit, false);
+  }
+
+  function buildEcOptions() {
+    return (App.state.ecs || []).map(function (ec) {
+      return '<option value="' + esc(ec.id) + '">' + esc(ec.nom || ec.id) + '</option>';
+    }).join('');
+  }
+
+  function buildMsnOptions() {
+    return _msnList.map(function (m) {
+      return '<option value="' + esc(m.id) + '">' + esc(String(m.id)) + '</option>';
+    }).join('');
+  }
+
+  // ─── Gestion des filtres ───────────────────────────────────
+
+  function onFilterChange() {
+    var s   = document.getElementById('ts-filter-search');
+    var st  = document.getElementById('ts-filter-statut');
+    var ty  = document.getElementById('ts-filter-type');
+    var ec  = document.getElementById('ts-filter-ec');
+    var msn = document.getElementById('ts-filter-msn');
+    _search       = s   ? s.value.toLowerCase()   : '';
+    _filterStatut = st  ? st.value                : '';
+    _filterType   = ty  ? ty.value                : '';
+    _filterEc     = ec  ? ec.value                : '';
+    _filterMsn    = msn ? msn.value               : '';
+    renderTable();
+  }
+
+  // ─── Chargement des données ────────────────────────────────
+
+  function loadTS(canEdit, forceRefresh) {
+    // Si forceRefresh, invalider le cache pour getTS
+    if (forceRefresh) {
+      Object.keys(App._cache || {}).forEach(function (k) {
+        if (k.indexOf('getTS:') === 0) {
+          delete App._cache[k];
+          delete App._cacheTs[k];
+        }
+      });
+    }
+
+    var pending = 2;
+    function done() {
+      pending--;
+      if (pending === 0) {
+        // Reconstruire les options MSN maintenant que _msnList est chargé
+        var msnSel = document.getElementById('ts-filter-msn');
+        if (msnSel) {
+          msnSel.innerHTML = '<option value="">Tous les MSN</option>' + buildMsnOptions();
+        }
+        renderTable(canEdit);
+      }
+    }
+
+    var tsArgs = App.activeUap ? { uap_id: App.activeUap } : {};
+    App.call('getTS', tsArgs, function (data) {
+      _ts = Array.isArray(data) ? data : [];
+      done();
+    }, function (e) {
+      _ts = [];
+      App.toast((e && e.message) ? e.message : 'Erreur lors du chargement des TS.', 'error');
+      done();
+    });
+
+    App.call('getMSNList', App.activeUap || null, function (data) {
+      _msnList = Array.isArray(data) ? data : [];
+      done();
+    }, function () {
+      _msnList = [];
+      done();
+    });
+  }
+
+  // ─── Rendu du tableau filtré ───────────────────────────────
+
+  function renderTable(canEdit) {
+    if (canEdit === undefined) {
+      canEdit = App.hasPermission('editer_ts');
+    }
+
+    // Stations appartenant à l'EC filtré
+    var stationsForEc = null;
+    if (_filterEc) {
+      stationsForEc = (App.state.stations || [])
+        .filter(function (s) { return String(s.ec_id) === String(_filterEc); })
+        .map(function (s) { return String(s.id); });
+    }
+
+    var filtered = _ts.filter(function (t) {
+      if (_filterStatut && t.statut !== _filterStatut) return false;
+      if (_filterType   && t.type   !== _filterType)   return false;
+      if (_filterMsn    && String(t.msn_id) !== String(_filterMsn)) return false;
+      if (stationsForEc && stationsForEc.indexOf(String(t.station_id)) === -1) return false;
+      if (_search && (t.description || '').toLowerCase().indexOf(_search) === -1) return false;
+      return true;
+    });
+
+    // Tri : en_cours > en_attente > termine, puis date décroissante
+    filtered = filtered.slice().sort(function (a, b) {
+      var sa = STATUT_ORDER[a.statut] !== undefined ? STATUT_ORDER[a.statut] : 3;
+      var sb = STATUT_ORDER[b.statut] !== undefined ? STATUT_ORDER[b.statut] : 3;
+      if (sa !== sb) return sa - sb;
+      return (b.date || '') < (a.date || '') ? -1 : 1;
+    });
+
+    var tableContent = document.getElementById('ts-table-content');
+    if (!tableContent) return;
+
+    if (!filtered.length) {
+      tableContent.innerHTML = UI.emptyState(_ts.length === 0
+        ? 'Aucun travail supplémentaire enregistré.'
+        : 'Aucun TS ne correspond aux filtres.');
+      return;
+    }
+
+    var rows = filtered.map(function (t) {
+      var descTrunc = (t.description || '').length > 90
+        ? esc(t.description.substring(0, 90)) + '<span style="color:var(--muted);">…</span>'
+        : esc(t.description || '—');
+
+      var actions = '';
+      if (canEdit && t.statut === 'en_attente') {
+        actions += '<button class="btn btn-ghost btn-sm" data-action="demarrer-ts" data-id="' + esc(t.id) + '">Démarrer</button>';
+      }
+      if (canEdit && (t.statut === 'en_attente' || t.statut === 'en_cours')) {
+        actions += '<button class="btn btn-success btn-sm" data-action="terminer-ts" data-id="' + esc(t.id) + '">Terminer</button>';
+      }
+      if (canEdit) {
+        actions += '<button class="btn btn-ghost btn-sm" data-action="edit-ts" data-id="' + esc(t.id) + '" title="Modifier">Modifier</button>';
+      }
+
+      // Fond de ligne selon statut
+      var rowBg = '';
+      if (t.statut === 'en_cours')  rowBg = ' style="background:rgba(245,158,11,.05);"';
+      if (t.statut === 'en_attente' && (t.priorite === 'critique' || t.priorite === 'haute')) {
+        rowBg = ' style="background:rgba(239,68,68,.04);"';
+      }
+
+      return '<tr' + rowBg + '>' +
+        '<td style="white-space:nowrap;color:var(--muted);">' + esc(App.formatDate(t.date) || '—') + '</td>' +
+        '<td><code style="font-size:12px;">' + msnLabel(t.msn_id) + '</code></td>' +
+        '<td><code style="font-size:12px;">' + stationLabel(t.station_id) + '</code></td>' +
+        '<td>' + typeBadge(t.type) + '</td>' +
+        '<td style="max-width:260px;">' + descTrunc + '</td>' +
+        '<td style="text-align:right;font-variant-numeric:tabular-nums;">' +
+          (t.impact_h ? '<strong>' + esc(String(parseFloat(t.impact_h).toFixed(1))) + '</strong> h' : '<span style="color:var(--muted);">—</span>') +
+        '</td>' +
+        '<td>' + statutBadge(t.statut) + '</td>' +
+        '<td>' + prioriteBadge(t.priorite) + '</td>' +
+        '<td><div class="table-actions">' + actions + '</div></td>' +
+      '</tr>';
+    }).join('');
+
+    var thead =
+      '<thead><tr>' +
+        '<th>Date</th>' +
+        '<th>MSN</th>' +
+        '<th>Station</th>' +
+        '<th>Type</th>' +
+        '<th>Description</th>' +
+        '<th style="text-align:right;">Impact (h)</th>' +
+        '<th>Statut</th>' +
+        '<th>Priorité</th>' +
+        '<th></th>' +
+      '</tr></thead>';
+
+    tableContent.innerHTML =
+      '<div class="table-wrapper">' +
+        '<table class="table">' + thead +
+          '<tbody>' + rows + '</tbody>' +
+        '</table>' +
+      '</div>';
+
+    // Délégation d'événements
+    tableContent.onclick = function (e) {
+      var btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      var action = btn.getAttribute('data-action');
+      var id     = btn.getAttribute('data-id');
+      var ts     = _ts.find(function (t) { return String(t.id) === String(id); });
+      if (!ts) return;
+
+      if (action === 'edit-ts') {
+        openTSModal(ts, canEdit);
+      } else if (action === 'demarrer-ts') {
+        changeStatut(ts, 'en_cours', canEdit);
+      } else if (action === 'terminer-ts') {
+        changeStatut(ts, 'termine', canEdit);
+      }
+    };
+  }
+
+  // ─── Changement rapide de statut ──────────────────────────
+
+  function changeStatut(ts, newStatut, canEdit) {
+    var labels = { en_cours: 'démarrer', termine: 'terminer' };
+    var msg = 'Confirmer pour ' + (labels[newStatut] || newStatut) + ' ce TS ?';
+
+    UI.confirm(msg).then(function (confirmed) {
+      if (!confirmed) return;
+      App.call('updateTS', { id: ts.id, statut: newStatut }, function () {
+        _ts = _ts.map(function (t) {
+          return String(t.id) === String(ts.id) ? Object.assign({}, t, { statut: newStatut }) : t;
+        });
+
+        // Mettre à jour les KPI cards sans rechargement complet
+        var statsEl = document.querySelectorAll('[data-ts-stat]');
+        if (statsEl.length === 0) {
+          // Régénérer les cartes KPI si elles ne sont pas repérables
+          var s = computeStats();
+          var container = document.getElementById('page-content');
+          if (container) render(container);
+          return;
+        }
+
+        App.toast(newStatut === 'en_cours' ? 'TS démarré.' : 'TS terminé.', 'success');
+        renderTable(canEdit);
+      }, function (err) {
+        App.toast((err && err.message) ? err.message : 'Erreur lors de la mise à jour.', 'error');
+      });
+    });
+  }
+
+  // ─── Modal "Déclarer / Modifier un TS" ────────────────────
+
+  function openTSModal(ts, canEdit) {
+    var isEdit    = !!ts;
+    var todayStr  = todayIso();
+    var disabled  = canEdit ? '' : ' disabled';
+
+    // Options MSN
+    var msnOptions = _msnList.map(function (m) {
+      var sel = isEdit && String(ts.msn_id) === String(m.id) ? ' selected' : '';
+      return '<option value="' + esc(m.id) + '"' + sel + '>' + esc(String(m.id)) + '</option>';
+    }).join('');
+
+    // Options stations (filtrées par UAP actif si besoin)
+    var visibleStations = (App.state.stations || []).filter(function (s) {
+      if (!App.activeUap) return true;
+      var ids = App.getActiveUapStationIds();
+      return ids.indexOf(String(s.id)) !== -1;
+    });
+    var stationOptions = visibleStations.map(function (s) {
+      var sel = isEdit && String(ts.station_id) === String(s.id) ? ' selected' : '';
+      return '<option value="' + esc(s.id) + '"' + sel + '>' + esc(s.id) + '</option>';
+    }).join('');
+
+    // Options type
+    var typesList = [
+      { value: 'modification', label: 'Modification' },
+      { value: 'reparation',   label: 'Réparation' },
+      { value: 'inspection',   label: 'Inspection' },
+      { value: 'autre',        label: 'Autre' }
+    ];
+    var typeOptions = typesList.map(function (t) {
+      var sel = isEdit ? (ts.type === t.value ? ' selected' : '') : (t.value === 'modification' ? ' selected' : '');
+      return '<option value="' + t.value + '"' + sel + '>' + esc(t.label) + '</option>';
+    }).join('');
+
+    // Options priorité
+    var priorites = [
+      { value: 'critique', label: 'Critique' },
+      { value: 'haute',    label: 'Haute' },
+      { value: 'normale',  label: 'Normale' },
+      { value: 'basse',    label: 'Basse' }
+    ];
+    var prioriteOptions = priorites.map(function (p) {
+      var sel = isEdit ? (ts.priorite === p.value ? ' selected' : '') : (p.value === 'normale' ? ' selected' : '');
+      return '<option value="' + p.value + '"' + sel + '>' + esc(p.label) + '</option>';
+    }).join('');
+
+    // Options statut
+    var statuts = [
+      { value: 'en_attente', label: 'En attente' },
+      { value: 'en_cours',   label: 'En cours' },
+      { value: 'termine',    label: 'Terminé' }
+    ];
+    var statutOptions = statuts.map(function (s) {
+      var def = isEdit ? ts.statut : 'en_attente';
+      var sel = def === s.value ? ' selected' : '';
+      return '<option value="' + s.value + '"' + sel + '>' + esc(s.label) + '</option>';
+    }).join('');
+
+    var body =
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label required">Date</label>' +
+          '<input type="date" id="ts-date" value="' + (isEdit ? esc(ts.date || todayStr) : todayStr) + '"' + disabled + '>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">MSN</label>' +
+          (msnOptions
+            ? '<select id="ts-msn"' + disabled + '><option value="">Sélectionner…</option>' + msnOptions + '</select>'
+            : '<input type="text" id="ts-msn-text" placeholder="ID du MSN"' +
+                ' value="' + (isEdit ? esc(ts.msn_id) : '') + '"' + disabled + '>') +
+        '</div>' +
+      '</div>' +
+
+      '<div class="form-group">' +
+        '<label class="form-label required">Station</label>' +
+        '<select id="ts-station"' + disabled + '>' +
+          '<option value="">Sélectionner…</option>' + stationOptions +
+        '</select>' +
+      '</div>' +
+
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label required">Type</label>' +
+          '<select id="ts-type"' + disabled + '>' + typeOptions + '</select>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Priorité</label>' +
+          '<select id="ts-priorite"' + disabled + '>' + prioriteOptions + '</select>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="form-group">' +
+        '<label class="form-label required">Description</label>' +
+        '<textarea id="ts-description" rows="3"' + disabled +
+          ' placeholder="Décrivez précisément le travail à effectuer, le contexte et les contraintes…">' +
+          (isEdit ? esc(ts.description || '') : '') +
+        '</textarea>' +
+      '</div>' +
+
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label">Impact (heures)</label>' +
+          '<input type="number" id="ts-impact" min="0" step="0.5"' +
+            ' value="' + (isEdit ? esc(String(ts.impact_h || 0)) : '0') + '"' + disabled + '>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Statut</label>' +
+          '<select id="ts-statut"' + disabled + '>' + statutOptions + '</select>' +
+        '</div>' +
+      '</div>' +
+
+      (isEdit && ts.cree_par
+        ? '<div style="font-size:12px;color:var(--muted);margin-top:4px;">Créé par ' + esc(ts.cree_par) + '</div>'
+        : '');
+
+    var footer = canEdit
+      ? '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+        '<button class="btn btn-primary" id="btn-save-ts">' + (isEdit ? 'Enregistrer' : 'Déclarer le TS') + '</button>'
+      : '<button class="btn btn-primary" onclick="UI.hideModal()">Fermer</button>';
+
+    UI.showModal(isEdit ? 'TS — Modification' : 'Déclarer un travail supplémentaire', body, footer);
+
+    if (!canEdit) return;
+
+    setTimeout(function () {
+      var saveBtn = document.getElementById('btn-save-ts');
+      if (!saveBtn) return;
+
+      saveBtn.addEventListener('click', function () {
+        var msnEl     = document.getElementById('ts-msn') || document.getElementById('ts-msn-text');
+        var msnId     = msnEl ? msnEl.value : '';
+        var stationId = (document.getElementById('ts-station') || {}).value || '';
+        var desc      = ((document.getElementById('ts-description') || {}).value || '').trim();
+        var type      = (document.getElementById('ts-type') || {}).value || 'autre';
+        var priorite  = (document.getElementById('ts-priorite') || {}).value || 'normale';
+        var statut    = (document.getElementById('ts-statut') || {}).value || 'en_attente';
+        var impactH   = parseFloat((document.getElementById('ts-impact') || {}).value) || 0;
+        var date      = (document.getElementById('ts-date') || {}).value || todayStr;
+
+        if (!stationId) { App.toast('Veuillez sélectionner une station.', 'error'); return; }
+        if (!desc)      { App.toast('La description est requise.', 'error');        return; }
+
+        var data = {
+          msn_id:      msnId,
+          station_id:  stationId,
+          description: desc,
+          type:        type,
+          priorite:    priorite,
+          statut:      statut,
+          impact_h:    impactH,
+          date:        date
+        };
+        if (isEdit) {
+          data.id       = ts.id;
+          data.cree_par = ts.cree_par || '';
+        }
+
+        saveBtn.disabled = true;
+
+        var fn = isEdit ? 'updateTS' : 'saveTS';
+        App.call(fn, data, function (result) {
+          if (!isEdit && result && result.id) data.id = result.id;
+
+          if (isEdit) {
+            _ts = _ts.map(function (t) {
+              return String(t.id) === String(ts.id) ? Object.assign({}, t, data) : t;
+            });
+          } else {
+            _ts.unshift(data);
+          }
+
+          UI.hideModal();
+          App.toast(isEdit ? 'TS mis à jour.' : 'TS déclaré.', 'success');
+
+          // Recharger la page pour mettre à jour les KPI
+          var container = document.getElementById('page-content');
+          if (container) render(container);
+        }, function (err) {
+          saveBtn.disabled = false;
+          App.toast((err && err.message) ? err.message : 'Erreur lors de la sauvegarde.', 'error');
+        });
+      });
+    }, 50);
+  }
+
+  // ─── API publique ─────────────────────────────────────────
+
+  return {
+    render: render
+  };
+
+})();
+</script>

@@ -1,0 +1,867 @@
+<script>
+/* ============================================================
+   FLOWFACTORY v2 — App : routeur SPA, état global, utilitaires
+   ============================================================ */
+
+var App = {
+
+  /* ── État global ─────────────────────────────────────────── */
+  state: {
+    user:        { email: '', role_nom: '', permissions: [], ecs_assignes: [] },
+    config:      {},
+    ecs:         [],
+    stations:    [],
+    dependances: [],
+    roles:       [],
+    uaps:        []
+  },
+
+  /* Compteur de requêtes en cours (pour le spinner global) */
+  _pendingCalls: 0,
+
+  /* Page courante */
+  _currentPage: null,
+
+  /* Filtre UAP actif (null = tout, sinon uap.id) */
+  activeUap: null,
+
+  /* MSN à ouvrir automatiquement en arrivant sur la page Planning */
+  _pendingMsn: null,
+
+  /* Utilisateur réel sauvegardé lors d'un aperçu de rôle */
+  _realUser: null,
+
+  /* Définition des pages — entrées simples ou groupes avec children */
+  _pages: [
+    {
+      id: 'dashboard',
+      label: 'Dashboard',
+      permission: 'voir_dashboard',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>'
+    },
+    {
+      id: 'pilotage',
+      label: 'Tour de contrôle',
+      permission: 'voir_pilotage',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/></svg>'
+    },
+    {
+      id: 'production',
+      label: 'Production / MSN',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>',
+      children: [
+        { id: 'gantt',    label: 'Gantt',          permission: 'voir_gantt' },
+        { id: 'planning', label: 'Planning MSN',   permission: 'voir_planning' },
+        { id: 'queue',    label: "File d'attente", permission: 'voir_queue' }
+      ]
+    },
+    {
+      id: 'alertes',
+      label: 'Alertes & TS',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+      children: [
+        { id: 'incidents', label: 'Incidents',      permission: 'voir_incidents' },
+        { id: 'ts',        label: 'Travaux Suppl.', permission: 'voir_ts' }
+      ]
+    },
+    {
+      id: 'rh',
+      label: 'Équipe & Effectif',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+      children: [
+        { id: 'equipe',    label: 'Équipe & Affectations', permission: 'voir_equipe' },
+        { id: 'effectifs', label: 'Effectifs réels',       permission: 'voir_etp' },
+        { id: 'etp',       label: 'ETP / Charge',          permission: 'voir_etp' },
+        { id: 'capacite',  label: 'Capacité & Congés',     permission: 'voir_etp' }
+      ]
+    },
+    {
+      id: 'stations',
+      label: 'Stations',
+      permission: 'voir_stations',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 4.93a10 10 0 0 0 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M8.46 8.46a5 5 0 0 0 0 7.07"/></svg>'
+    },
+    {
+      id: 'admin',
+      label: 'Administration',
+      permission: '__admin__',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
+    }
+  ],
+
+  /* État d'expansion des groupes sidebar (true=ouvert, false=fermé, undefined=ouvert par défaut) */
+  _expandedGroups: {},
+
+  /* ── Initialisation ──────────────────────────────────────── */
+  init: function (appConfig) {
+    // Stocker la configuration complète dans le state
+    App.state.user        = appConfig.user        || App.state.user;
+    App.state.config      = appConfig.config      || {};
+    App.state.ecs         = appConfig.ecs         || [];
+    App.state.uap_ecs     = appConfig.uap_ecs     || {};
+    App.state.stations    = appConfig.stations    || [];
+    App.state.dependances = appConfig.dependances || [];
+    App.state.roles       = appConfig.roles       || [];
+    App.state.uaps        = appConfig.uaps        || [];
+
+    // Masquer l'écran de chargement
+    var loadingScreen = document.getElementById('loading-screen');
+    if (loadingScreen) {
+      loadingScreen.classList.add('fade-out');
+      setTimeout(function () {
+        loadingScreen.style.display = 'none';
+      }, 320);
+    }
+
+    // Afficher l'app
+    var appEl = document.getElementById('app');
+    if (appEl) appEl.style.display = 'flex';
+
+    // Rendre la sidebar
+    App.renderSidebar();
+
+    // Naviguer vers la page issue du hash ou vers le dashboard par défaut
+    var hash = window.location.hash.replace('#', '');
+    var startPage = hash || 'dashboard';
+    App.navigate(startPage);
+
+    // Précharger toutes les données en arrière-plan (navigation instantanée ensuite)
+    App._preload();
+
+    // Détection d'inactivité : recharger si l'onglet est repris après 5 min
+    App._lastActivity = Date.now();
+    App._trackActivity();
+  },
+
+  /* ── Navigation ──────────────────────────────────────────── */
+  navigate: function (page) {
+    // Cherche dans _pages et dans les children des groupes
+    var found = App._findPage(page);
+    var pageDef = found ? found.page : null;
+
+    // Groupe cliqué → naviguer vers le premier enfant accessible
+    if (pageDef && pageDef.children) {
+      for (var ci = 0; ci < pageDef.children.length; ci++) {
+        if (App._hasPageAccess(pageDef.children[ci])) {
+          App.navigate(pageDef.children[ci].id);
+          return;
+        }
+      }
+      return;
+    }
+
+    // Vérifier la permission
+    if (pageDef && !App._hasPageAccess(pageDef)) {
+      // Trouver la première page feuille accessible
+      for (var j = 0; j < App._pages.length; j++) {
+        var pj = App._pages[j];
+        if (pj.children) {
+          for (var jj = 0; jj < pj.children.length; jj++) {
+            if (App._hasPageAccess(pj.children[jj])) { App.navigate(pj.children[jj].id); return; }
+          }
+        } else if (App._hasPageAccess(pj)) { App.navigate(pj.id); return; }
+      }
+      return;
+    }
+
+    App._currentPage = page;
+
+    // Auto-ouvrir le groupe parent
+    if (found && found.parent) {
+      App._expandedGroups[found.parent.id] = true;
+    }
+
+    // Mettre à jour l'URL hash sans déclencher onhashchange
+    if (window.location.hash !== '#' + page) {
+      history.pushState(null, '', '#' + page);
+    }
+
+    // Mettre à jour l'état actif dans la sidebar
+    var navItems = document.querySelectorAll('.nav-item');
+    for (var k = 0; k < navItems.length; k++) {
+      navItems[k].classList.toggle('active', navItems[k].getAttribute('data-page') === page);
+    }
+
+    // Mettre à jour le titre de la topbar
+    var topbarTitle = document.getElementById('topbar-title');
+    if (topbarTitle) {
+      var label = pageDef ? pageDef.label : page;
+      if (found && found.parent) label = found.parent.label + ' · ' + label;
+      topbarTitle.textContent = label;
+    }
+
+    // Appeler le module de la page
+    var pageContent = document.getElementById('page-content');
+    if (!pageContent) return;
+
+    pageContent.innerHTML = '';
+
+    var moduleMap = {
+      dashboard:  typeof PageDashboard  !== 'undefined' ? PageDashboard  : null,
+      pilotage:   typeof PagePilotage   !== 'undefined' ? PagePilotage   : null,
+      gantt:      typeof PageGantt      !== 'undefined' ? PageGantt      : null,
+      planning:   typeof PagePlanning   !== 'undefined' ? PagePlanning   : null,
+      stations:   typeof PageStations   !== 'undefined' ? PageStations   : null,
+      etp:        typeof PageETP        !== 'undefined' ? PageETP        : null,
+      incidents:  typeof PageIncidents  !== 'undefined' ? PageIncidents  : null,
+      ts:         typeof PageTS         !== 'undefined' ? PageTS         : null,
+      queue:      typeof PageQueue      !== 'undefined' ? PageQueue      : null,
+      effectifs:  typeof PageEffectifs  !== 'undefined' ? PageEffectifs  : null,
+      capacite:   typeof PageCapacite   !== 'undefined' ? PageCapacite   : null,
+      equipe:     typeof PageEquipe     !== 'undefined' ? PageEquipe     : null,
+      admin:      typeof PageAdmin      !== 'undefined' ? PageAdmin      : null
+    };
+
+    var module = moduleMap[page];
+    if (module && typeof module.render === 'function') {
+      module.render(pageContent);
+    } else {
+      pageContent.innerHTML =
+        '<div class="empty-state" style="margin-top:60px;">' +
+          '<div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div>' +
+          '<p class="empty-state-message">Page en construction</p>' +
+          '<p class="empty-state-sub">Le module <strong>' + page + '</strong> n\'est pas encore disponible.</p>' +
+        '</div>';
+    }
+  },
+
+  /* ── Gestion du hash (bouton précédent / lien externe) ───── */
+  _onHashChange: function () {
+    var hash = window.location.hash.replace('#', '');
+    if (hash && hash !== App._currentPage) {
+      App.navigate(hash);
+    }
+  },
+
+  /* ── Permissions ─────────────────────────────────────────── */
+  hasPermission: function (perm) {
+    var perms = (App.state.user && App.state.user.permissions) ? App.state.user.permissions : [];
+    for (var i = 0; i < perms.length; i++) {
+      if (perms[i] === perm) return true;
+    }
+    return false;
+  },
+
+  _hasPageAccess: function (pageDef) {
+    if (!pageDef) return false;
+    // Groupe : accessible si au moins un enfant est accessible
+    if (pageDef.children) {
+      return pageDef.children.some(function (c) { return App._hasPageAccess(c); });
+    }
+    if (pageDef.permission === '__admin__') {
+      return App.hasPermission('gerer_roles') ||
+             App.hasPermission('gerer_utilisateurs') ||
+             App.hasPermission('configurer_site');
+    }
+    return !pageDef.permission || App.hasPermission(pageDef.permission);
+  },
+
+  /* Cherche une page par id dans _pages et leurs children. */
+  _findPage: function (id) {
+    for (var i = 0; i < App._pages.length; i++) {
+      var p = App._pages[i];
+      if (p.id === id) return { page: p, parent: null };
+      if (p.children) {
+        for (var j = 0; j < p.children.length; j++) {
+          if (p.children[j].id === id) return { page: p.children[j], parent: p };
+        }
+      }
+    }
+    return null;
+  },
+
+  /* Bascule l'état ouvert/fermé d'un groupe dans la sidebar. */
+  _toggleGroup: function (groupId) {
+    var current = App._expandedGroups[groupId] !== false; // undefined ou true = ouvert
+    App._expandedGroups[groupId] = !current;
+    App.renderSidebar();
+  },
+
+  /* ── Filtre UAP ───────────────────────────────────────────── */
+
+  /** IDs des ECs dans l'UAP actif (ou tous si pas de filtre / pas de mapping). */
+  getActiveUapEcIds: function () {
+    var all = (App.state.ecs || []).map(function (e) { return String(e.id); });
+    if (!App.activeUap) return all;
+    // 1. Mapping explicite retourné par le serveur (uap_ecs = {u1:[...], u2:[...]})
+    var explicit = App.state.uap_ecs && App.state.uap_ecs[String(App.activeUap)];
+    if (explicit && explicit.length > 0) return explicit;
+    // 2. Fallback : uap_id sur les ECs
+    var EC_UAP_FALLBACK = {
+      'UE1':'u1','UE2':'u1','UE3':'u1','UE4':'u1','UE5':'u1','UE6':'u1','UE7':'u1',
+      'LS':'u2','SB':'u2','FB':'u2'
+    };
+    var filtered = (App.state.ecs || [])
+      .filter(function (e) {
+        var uap = e.uap_id || EC_UAP_FALLBACK[String(e.id)] || '';
+        return String(uap) === String(App.activeUap);
+      })
+      .map(function (e) { return String(e.id); });
+    return filtered.length > 0 ? filtered : all;
+  },
+
+  /** IDs des stations dans l'UAP actif (ou toutes si pas de filtre). */
+  getActiveUapStationIds: function () {
+    var ecIds = App.getActiveUapEcIds();
+    return (App.state.stations || [])
+      .filter(function (s) { return ecIds.indexOf(String(s.ec_id)) !== -1; })
+      .map(function (s) { return String(s.id); });
+  },
+
+  /* ── Mapping écriture → données à invalider ─────────────────────────── */
+  _WRITE_MAP: {
+    'saveMSN':            ['getMSNList','getKPIs','getPlanning','getDashboardData'],
+    'deleteMSN':          ['getMSNList','getKPIs','getPlanning','getDashboardData'],
+    'savePlanningLine':   ['getPlanning','getKPIs','getDashboardData'],
+    'deletePlanningLine': ['getPlanning','getKPIs','getDashboardData'],
+    'validerPassage':     ['getPlanning','getKPIs','getDashboardData','getMSNList'],
+    'genererPlanningMSN': ['getPlanning','getKPIs','getMSNList','getDashboardData'],
+    'recalculerDatesFin': ['getPlanning','getKPIs','getDashboardData'],
+    'saveETP':            ['getETP','getChargeVsCapacite'],
+    'saveIncident':       ['getIncidents','getKPIs','getDashboardData'],
+    'deleteIncident':     ['getIncidents','getKPIs','getDashboardData'],
+    'saveTS':             ['getTS','getPlanning','getDashboardData'],
+    'updateTS':           ['getTS','getPlanning','getDashboardData'],
+    'saveStation':        ['getStationPositions','getChargeVsCapacite'],
+    'deleteStation':      ['getStationPositions','getChargeVsCapacite'],
+    'saveEC':             ['getStationPositions'],
+    'saveDependance':     ['getStationPositions'],
+    'deleteDependance':   ['getStationPositions'],
+    'saveEffectifField':  ['getEffectifs'],
+    'addEffectif':        ['getEffectifs'],
+    'deleteEffectif':     ['getEffectifs'],
+    'savePlanningManuel': ['getPlanning','getDashboardData'],
+    'saveJourFerie':      ['getCalendrier'],
+    'deleteJourFerie':    ['getCalendrier'],
+    'savePlanningPpa':    ['getPlanning','getDashboardData'],
+    'saveFermetureBati':  ['getCapaciteEtp','getFermeturesBatis'],
+    'deleteFermetureBati':['getCapaciteEtp','getFermeturesBatis'],
+    'saveConge':          ['getCapaciteEtp','getConges'],
+    'deleteConge':        ['getCapaciteEtp','getConges'],
+    'saveAffectation':    ['getAffectations'],
+    'deleteAffectation':  ['getAffectations']
+  },
+
+  /* ── Invalide uniquement les clés concernées + re-précharge en silence ─ */
+  _invalidateForWrite: function (fnName) {
+    var affected = App._WRITE_MAP[fnName] || null;
+    Object.keys(App._cache).forEach(function (k) {
+      var match = !affected || affected.some(function (p) { return k.indexOf(p + ':') === 0; });
+      if (match) { delete App._cache[k]; delete App._cacheTs[k]; }
+    });
+    App._preloadKeys(affected || Object.keys(App._READ_FNS));
+  },
+
+  /* ── Re-précharge silencieux d'un sous-ensemble de fonctions ────────── */
+  _preloadKeys: function (fnNames) {
+    var sc     = App._silentCall.bind(App);
+    var uapIds = [null].concat((App.state.uaps || []).map(function (u) { return String(u.id); }));
+    var GLOBAL_ONLY = { getStationPositions:1, getETP:1, getEffectifs:1, getFermeturesBatis:1, getConges:1 };
+    var PLAN_ARGS   = { getPlanning:1, getIncidents:1, getTS:1 };
+    fnNames.forEach(function (fn) {
+      if (GLOBAL_ONLY[fn]) {
+        sc(fn, null);
+      } else {
+        uapIds.forEach(function (uapId) {
+          var args = PLAN_ARGS[fn]
+            ? (uapId ? { uap_id: uapId } : {})
+            : uapId;
+          sc(fn, args);
+        });
+      }
+    });
+  },
+
+  /* ── Appel serveur silencieux (pas de spinner, résultat mis en cache) ── */
+  _silentCall: function (fnName, args) {
+    var cacheKey = fnName + ':' + JSON.stringify(args !== undefined ? args : null);
+    if (App._cacheTs[cacheKey] && App._cache[cacheKey] !== undefined) return; // déjà en cache
+    google.script.run
+      .withSuccessHandler(function (result) {
+        App._cache[cacheKey]  = result;
+        App._cacheTs[cacheKey] = Date.now();
+      })
+      .withFailureHandler(function () {}) // échec silencieux
+      [fnName].apply(null, args !== undefined && args !== null ? [args] : []);
+  },
+
+  /* ── Précharge toutes les données (null + chaque UAP) en arrière-plan ── */
+  _preload: function () {
+    var sc     = App._silentCall.bind(App);
+    var uapIds = [null].concat((App.state.uaps || []).map(function (u) { return String(u.id); }));
+    // Wave 1 — critique : dashboard immédiat (cache chaud pour navigation instantanée)
+    uapIds.forEach(function (uapId) { sc('getDashboardData', uapId); });
+    // Wave 2 — secondaire : pages planning / stations / ETP (600ms après)
+    setTimeout(function () {
+      sc('getStationPositions', null);
+      sc('getETP', null);
+      uapIds.forEach(function (uapId) {
+        var planArgs = uapId ? { uap_id: uapId } : {};
+        sc('getPlanning',         planArgs);
+        sc('getIncidents',        planArgs);
+        sc('getTS',               uapId ? { uap_id: uapId } : {});
+        sc('getMSNList',          uapId);
+        sc('getCapaciteEtp',      uapId);
+        sc('getChargeVsCapacite', uapId);
+      });
+    }, 600);
+    // Wave 3 — rare : effectifs / fermetures / congés / affectations (2s après)
+    setTimeout(function () {
+      sc('getEffectifs',       null);
+      sc('getFermeturesBatis', null);
+      sc('getConges',          null);
+      sc('getAffectations',    null);
+    }, 2000);
+  },
+
+  /* ── Détection d'inactivité 5 min → rechargement données fraîches ─── */
+  _trackActivity: function () {
+    ['mousemove', 'keydown', 'click', 'touchstart'].forEach(function (evt) {
+      document.addEventListener(evt, function () {
+        App._lastActivity = Date.now();
+      }, { passive: true });
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) {
+        var inactive = Date.now() - App._lastActivity;
+        if (inactive >= 5 * 60 * 1000) { // 5 minutes
+          App._cache   = {};
+          App._cacheTs = {};
+          if (App._currentPage) App.navigate(App._currentPage);
+          App._preload();
+        }
+        App._lastActivity = Date.now();
+      }
+    });
+  },
+
+  /** Libellé de l'UAP actif, ou null si "Tout". */
+  getActiveUapLabel: function () {
+    if (!App.activeUap) return null;
+    var u = (App.state.uaps || []).find(function (u) { return String(u.id) === String(App.activeUap); });
+    return u ? u.nom : null;
+  },
+
+  /** Bascule l'UAP actif et re-rend la page courante. */
+  setActiveUap: function (uapId) {
+    App.activeUap = uapId || null;
+    App.renderSidebar();
+    if (App._currentPage) App.navigate(App._currentPage);
+  },
+
+  /* ── Toast notifications ─────────────────────────────────── */
+  toast: function (message, type) {
+    type = type || 'info';
+    var container = document.getElementById('toast-container');
+    if (!container) return;
+
+    var icons = {
+      success: '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+      error:   '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+      warning: '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+      info:    '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
+    };
+
+    var toast = document.createElement('div');
+    toast.className = 'toast toast-' + type;
+    toast.innerHTML =
+      (icons[type] || icons.info) +
+      '<span class="toast-message">' + App._escapeHtml(message) + '</span>';
+
+    container.appendChild(toast);
+
+    // Auto-suppression après 3,5 secondes
+    var duration = 3500;
+    var timeout = setTimeout(function () { App._removeToast(toast); }, duration);
+
+    // Cliquer pour fermer
+    toast.addEventListener('click', function () {
+      clearTimeout(timeout);
+      App._removeToast(toast);
+    });
+  },
+
+  _removeToast: function (toastEl) {
+    if (!toastEl || !toastEl.parentNode) return;
+    toastEl.classList.add('toast-exit');
+    setTimeout(function () {
+      if (toastEl.parentNode) toastEl.parentNode.removeChild(toastEl);
+    }, 230);
+  },
+
+  /* ── Boîte de confirmation ───────────────────────────────── */
+  confirm: function (message, callback) {
+    UI.confirm(message).then(function (confirmed) {
+      if (typeof callback === 'function') callback(confirmed);
+    });
+  },
+
+  /* ── Gestion des erreurs ─────────────────────────────────── */
+  onError: function (err) {
+    App.hideSpinner();
+    var msg = (err && err.message) ? err.message : (typeof err === 'string' ? err : 'Une erreur est survenue.');
+    App.toast(msg, 'error');
+
+    // Si l'écran de chargement est encore visible, afficher un message d'erreur
+    var loadingLabel = document.querySelector('.loading-label');
+    if (loadingLabel && loadingLabel.style.display !== 'none') {
+      loadingLabel.textContent = 'Erreur lors du chargement.';
+      loadingLabel.style.color = 'var(--danger)';
+    }
+  },
+
+  /* ── Cache lecture (TTL 90 s, vidé après chaque écriture) ── */
+  _cache: {},
+  _cacheTs: {},
+  _CACHE_TTL: 300000,   // 5 min — aligné sur le seuil d'inactivité
+  _lastActivity: 0,
+  // Fonctions en lecture seule dont le résultat est mis en cache
+  _READ_FNS: {
+    getKPIs:1, getPlanning:1, getMSNList:1, getIncidents:1, getTS:1,
+    getETP:1, getChargeVsCapacite:1, getStationPositions:1, getEffectifs:1,
+    getCapaciteEtp:1, getFermeturesBatis:1, getConges:1, getDashboardData:1,
+    getAffectations:1
+  },
+
+  /* ── Appel serveur générique ─────────────────────────────── */
+  call: function (fnName, args, onSuccess, onError) {
+    var isRead = !!App._READ_FNS[fnName];
+    var cacheKey = fnName + ':' + JSON.stringify(args !== undefined ? args : null);
+
+    // Cache hit : retour immédiat sans spinner
+    if (isRead) {
+      var ts = App._cacheTs[cacheKey];
+      if (ts && (Date.now() - ts) < App._CACHE_TTL && App._cache[cacheKey] !== undefined) {
+        if (typeof onSuccess === 'function') {
+          setTimeout(function () { onSuccess(App._cache[cacheKey]); }, 0);
+        }
+        return;
+      }
+    }
+
+    App.showSpinner();
+
+    var successHandler = function (result) {
+      App.hideSpinner();
+      if (isRead) {
+        App._cache[cacheKey] = result;
+        App._cacheTs[cacheKey] = Date.now();
+      } else {
+        // Écriture : invalidation chirurgicale + re-préchargement ciblé
+        App._invalidateForWrite(fnName);
+      }
+      if (typeof onSuccess === 'function') onSuccess(result);
+    };
+
+    var errorHandler = function (err) {
+      App.hideSpinner();
+      if (typeof onError === 'function') {
+        onError(err);
+      } else {
+        App.onError(err);
+      }
+    };
+
+    var runner = google.script.run
+      .withSuccessHandler(successHandler)
+      .withFailureHandler(errorHandler);
+
+    if (typeof runner[fnName] !== 'function') {
+      errorHandler({ message: 'Fonction serveur introuvable : ' + fnName });
+      return;
+    }
+
+    if (args !== undefined && args !== null) {
+      runner[fnName](args);
+    } else {
+      runner[fnName]();
+    }
+  },
+
+  /* ── Spinner global ──────────────────────────────────────── */
+  showSpinner: function () {
+    App._pendingCalls++;
+    var el = document.getElementById('global-spinner');
+    if (el) el.style.display = 'flex';
+  },
+
+  hideSpinner: function () {
+    App._pendingCalls = Math.max(0, App._pendingCalls - 1);
+    if (App._pendingCalls === 0) {
+      var el = document.getElementById('global-spinner');
+      if (el) el.style.display = 'none';
+    }
+  },
+
+  /* ── Rendu de la sidebar ─────────────────────────────────── */
+  renderSidebar: function () {
+    var nav    = document.getElementById('sidebar-nav');
+    var footer = document.getElementById('sidebar-footer');
+    if (!nav || !footer) return;
+
+    // ── Sélecteur UAP (en haut de la nav) ──────────────────
+    var uaps = App.state.uaps || [];
+    var uapBlock = '';
+    if (uaps.length) {
+      var btnBase   = 'display:block;width:100%;text-align:left;padding:5px 10px;font-size:11px;border-radius:6px;border:none;cursor:pointer;transition:background .12s;';
+      var btnActive = btnBase + 'background:var(--accent);color:#fff;font-weight:600;';
+      var btnIdle   = btnBase + 'background:transparent;color:var(--text);';
+      uapBlock =
+        '<div style="padding:8px 10px 10px;border-bottom:1px solid var(--border);margin-bottom:4px;">' +
+          '<div style="font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:5px;">Vue UAP</div>' +
+          '<div style="display:flex;flex-direction:column;gap:2px;">' +
+            '<button data-uap-sw="" style="' + (!App.activeUap ? btnActive : btnIdle) + '">Tout</button>' +
+            uaps.map(function (u) {
+              var on = App.activeUap === u.id;
+              return '<button data-uap-sw="' + App._escapeHtml(String(u.id)) + '" style="' + (on ? btnActive : btnIdle) + '">' + App._escapeHtml(u.nom) + '</button>';
+            }).join('') +
+          '</div>' +
+        '</div>';
+    }
+
+    var html = uapBlock;
+
+    for (var i = 0; i < App._pages.length; i++) {
+      var p = App._pages[i];
+      if (!App._hasPageAccess(p)) continue;
+
+      if (p.children) {
+        // ── Groupe expansible ────────────────────────────────
+        var visibleChildren = p.children.filter(function (c) { return App._hasPageAccess(c); });
+        if (!visibleChildren.length) continue;
+
+        // Auto-ouvrir si la page active est dans ce groupe
+        var hasActive = visibleChildren.some(function (c) { return c.id === App._currentPage; });
+        if (hasActive) App._expandedGroups[p.id] = true;
+        var expanded = App._expandedGroups[p.id] !== false;
+
+        html +=
+          '<div onclick="App._toggleGroup(\'' + p.id + '\')" style="' +
+            'display:flex;align-items:center;gap:9px;padding:7px 10px;cursor:pointer;' +
+            'border-radius:6px;font-size:12px;color:var(--muted);font-weight:500;' +
+            'user-select:none;transition:background .12s;" ' +
+            'onmouseover="this.style.background=\'var(--surface-2)\'" ' +
+            'onmouseout="this.style.background=\'transparent\'">' +
+            '<span style="width:15px;height:15px;flex-shrink:0;opacity:.7;">' + p.icon + '</span>' +
+            '<span style="flex:1;text-transform:uppercase;letter-spacing:.4px;font-size:10px;">' + p.label + '</span>' +
+            '<span style="font-size:9px;transition:transform .2s;display:inline-block;transform:rotate(' + (expanded ? '0' : '-90') + 'deg)">▼</span>' +
+          '</div>';
+
+        if (expanded) {
+          for (var ci = 0; ci < visibleChildren.length; ci++) {
+            var c = visibleChildren[ci];
+            var active = c.id === App._currentPage;
+            html +=
+              '<div class="nav-item' + (active ? ' active' : '') + '" data-page="' + c.id + '" ' +
+              'onclick="App.navigate(\'' + c.id + '\')" style="padding-left:34px;font-size:12.5px;">' +
+                '<span class="nav-label">' + c.label + '</span>' +
+              '</div>';
+          }
+        }
+      } else {
+        // ── Page simple ──────────────────────────────────────
+        var activeTop = p.id === App._currentPage;
+        html +=
+          '<div class="nav-item' + (activeTop ? ' active' : '') + '" data-page="' + p.id + '" onclick="App.navigate(\'' + p.id + '\')">' +
+            '<span class="nav-icon">' + p.icon + '</span>' +
+            '<span class="nav-label">' + p.label + '</span>' +
+          '</div>';
+      }
+    }
+
+    nav.innerHTML = html;
+
+    // Événements sélecteur UAP
+    nav.querySelectorAll('[data-uap-sw]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        App.setActiveUap(btn.getAttribute('data-uap-sw') || null);
+      });
+    });
+
+    // Footer : infos utilisateur
+    var user     = App.state.user || {};
+    var email    = user.email    || '';
+    var roleNom  = user.role_nom || '';
+    var siteName = (App.state.config && App.state.config.nom_site) ? App.state.config.nom_site : 'FlowFactory';
+
+    // Initiales pour l'avatar
+    var initials = '';
+    if (email) {
+      var parts = email.split('@')[0].split(/[._\-]/);
+      initials = parts.map(function (s) { return s.charAt(0).toUpperCase(); }).slice(0, 2).join('');
+    }
+    if (!initials) initials = '?';
+
+    var roleOpts = (App.state.roles || []).map(function (r) {
+      var sel = r.nom === (App.state.user.role_nom || '') ? ' selected' : '';
+      return '<option value="' + App._escapeHtml(r.nom) + '"' + sel + '>' + App._escapeHtml(r.nom) + '</option>';
+    }).join('');
+
+    footer.innerHTML =
+      '<p class="sidebar-site-name truncate">' + App._escapeHtml(siteName) + '</p>' +
+      '<div class="sidebar-user">' +
+        '<div class="sidebar-user-avatar">' + App._escapeHtml(initials) + '</div>' +
+        '<div class="sidebar-user-info">' +
+          '<p class="sidebar-user-email truncate" title="' + App._escapeHtml(email) + '">' + App._escapeHtml(email) + '</p>' +
+          '<p class="sidebar-user-role truncate">' + App._escapeHtml(App._realUser ? '⚠ Aperçu : ' + roleNom : roleNom) + '</p>' +
+        '</div>' +
+      '</div>' +
+      // Bouton reset : toujours visible quand on est en aperçu (quelque soit le rôle courant)
+      (App._realUser
+        ? '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">' +
+            '<div style="font-size:10px;color:var(--warning);margin-bottom:4px;text-transform:uppercase;letter-spacing:.4px;">Aperçu rôle actif</div>' +
+            '<button id="sidebar-reset-role-btn" style="width:100%;font-size:11px;padding:4px 6px;background:transparent;border:1px solid var(--warning);color:var(--warning);border-radius:6px;cursor:pointer;text-align:center;">↩ Retour à mon rôle</button>' +
+          '</div>'
+        // Switcher rôle : seulement pour Directeur / Resp. prod (non visible en aperçu)
+        : (roleOpts && (App.hasPermission('gerer_roles') || App.hasPermission('configurer_site'))
+            ? '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">' +
+                '<div style="font-size:10px;color:var(--muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.4px;">Voir en tant que…</div>' +
+                '<select id="sidebar-role-select" style="width:100%;font-size:11px;background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 6px;cursor:pointer;">' +
+                  roleOpts +
+                '</select>' +
+              '</div>'
+            : ''));
+
+    var roleSelect = footer.querySelector('#sidebar-role-select');
+    if (roleSelect) {
+      roleSelect.addEventListener('change', function () {
+        App.switchRole(this.value);
+      });
+    }
+    var resetBtn = footer.querySelector('#sidebar-reset-role-btn');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () { App.resetRole(); });
+    }
+  },
+
+  /* ── Aperçu de rôle ──────────────────────────────────────── */
+  switchRole: function (roleNom) {
+    var role = (App.state.roles || []).find(function (r) { return r.nom === roleNom; });
+    if (!role) return;
+    // Sauvegarder le vrai utilisateur la première fois
+    if (!App._realUser) {
+      App._realUser = {
+        email:       App.state.user.email,
+        role_nom:    App.state.user.role_nom,
+        permissions: App.state.user.permissions.slice(),
+        ecs_assignes: App.state.user.ecs_assignes || []
+      };
+    }
+    App.state.user.role_nom    = role.nom;
+    App.state.user.permissions = Array.isArray(role.permissions) ? role.permissions.slice() : [];
+    App.renderSidebar();
+    App.navigate(App._currentPage || 'dashboard');
+  },
+
+  resetRole: function () {
+    if (!App._realUser) return;
+    App.state.user.role_nom    = App._realUser.role_nom;
+    App.state.user.permissions = App._realUser.permissions.slice();
+    App.state.user.ecs_assignes = App._realUser.ecs_assignes || [];
+    App._realUser = null;
+    App.renderSidebar();
+    App.navigate(App._currentPage || 'dashboard');
+  },
+
+  /* ── Utilitaires dates ───────────────────────────────────── */
+
+  // Formate une date ISO (ou Date) en DD/MM/YYYY
+  formatDate: function (isoStr) {
+    if (!isoStr) return '';
+    var d = (isoStr instanceof Date) ? isoStr : new Date(isoStr);
+    if (isNaN(d.getTime()) || d.getFullYear() < 2000) return '';
+    var dd   = String(d.getDate()).padStart(2, '0');
+    var mm   = String(d.getMonth() + 1).padStart(2, '0');
+    var yyyy = d.getFullYear();
+    return dd + '/' + mm + '/' + yyyy;
+  },
+
+  // Formate une date ISO en YYYY-MM-DD (pour <input type="date">)
+  formatDateInput: function (isoStr) {
+    if (!isoStr) return '';
+    var d = (isoStr instanceof Date) ? isoStr : new Date(isoStr);
+    if (isNaN(d.getTime())) return '';
+    var dd   = String(d.getDate()).padStart(2, '0');
+    var mm   = String(d.getMonth() + 1).padStart(2, '0');
+    var yyyy = d.getFullYear();
+    return yyyy + '-' + mm + '-' + dd;
+  },
+
+  // Formate une date ISO en DD/MM/YYYY HH:MM
+  formatDateTime: function (isoStr) {
+    if (!isoStr) return '';
+    var d = (isoStr instanceof Date) ? isoStr : new Date(isoStr);
+    if (isNaN(d.getTime())) return isoStr;
+    var dd   = String(d.getDate()).padStart(2, '0');
+    var mm   = String(d.getMonth() + 1).padStart(2, '0');
+    var yyyy = d.getFullYear();
+    var hh   = String(d.getHours()).padStart(2, '0');
+    var min  = String(d.getMinutes()).padStart(2, '0');
+    return dd + '/' + mm + '/' + yyyy + ' ' + hh + ':' + min;
+  },
+
+  // Parse une chaîne de date en objet Date
+  parseDate: function (str) {
+    if (!str) return null;
+    if (str instanceof Date) return str;
+    // Format YYYY-MM-DD
+    var isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+      return new Date(parseInt(isoMatch[1]), parseInt(isoMatch[2]) - 1, parseInt(isoMatch[3]));
+    }
+    // Format DD/MM/YYYY
+    var frMatch = str.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+    if (frMatch) {
+      return new Date(parseInt(frMatch[3]), parseInt(frMatch[2]) - 1, parseInt(frMatch[1]));
+    }
+    return new Date(str);
+  },
+
+  // Ajoute N jours ouvrés à une date (ignore samedi = 6, dimanche = 0)
+  addWorkingDays: function (date, days) {
+    var d = new Date(date);
+    if (isNaN(d.getTime())) return date;
+    var remaining = Math.abs(days);
+    var direction = days >= 0 ? 1 : -1;
+    while (remaining > 0) {
+      d.setDate(d.getDate() + direction);
+      var dow = d.getDay();
+      if (dow !== 0 && dow !== 6) remaining--;
+    }
+    return d;
+  },
+
+  // Calcule le nombre de jours ouvrés entre deux dates
+  workingDaysBetween: function (dateA, dateB) {
+    var a = new Date(dateA);
+    var b = new Date(dateB);
+    if (isNaN(a.getTime()) || isNaN(b.getTime())) return 0;
+    a.setHours(0, 0, 0, 0);
+    b.setHours(0, 0, 0, 0);
+    var count = 0;
+    var current = new Date(a < b ? a : b);
+    var end     = new Date(a < b ? b : a);
+    while (current < end) {
+      current.setDate(current.getDate() + 1);
+      var dow = current.getDay();
+      if (dow !== 0 && dow !== 6) count++;
+    }
+    return (a <= b) ? count : -count;
+  },
+
+  /* ── Échappement HTML ────────────────────────────────────── */
+  _escapeHtml: function (str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g,  '&amp;')
+      .replace(/</g,  '&lt;')
+      .replace(/>/g,  '&gt;')
+      .replace(/"/g,  '&quot;')
+      .replace(/'/g,  '&#039;');
+  }
+};
+
+/* ── Écoute du hash pour la navigation par historique ────── */
+window.onhashchange = App._onHashChange;
+</script>

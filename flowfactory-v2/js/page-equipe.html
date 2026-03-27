@@ -1,0 +1,424 @@
+<script>
+// ============================================================
+// page-equipe.html — Équipe & Affectations
+// Liste simple des affectations + modal nouvelle affectation
+// ============================================================
+
+var PageEquipe = (function () {
+  'use strict';
+
+  var _effectifs    = [];
+  var _affectations = [];
+  var _msnList      = [];
+  var _filterSearch = '';
+  var _filterMsn    = '';
+
+  // ── Utilitaires ──────────────────────────────────────────
+
+  function esc(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function isoToday() {
+    var d = new Date(), m = d.getMonth() + 1, dd = d.getDate();
+    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
+  }
+
+  function fmt(iso) {
+    if (!iso) return '—';
+    var p = String(iso).substring(0, 10).split('-');
+    return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : String(iso);
+  }
+
+  function personneNom(id) {
+    var p = _effectifs.find(function(e){ return String(e.id) === String(id); });
+    if (!p) return String(id || '—');
+    return ((p.prenom || '') + ' ' + (p.nom || '')).trim() || String(p.id);
+  }
+
+  function stationLabel(id) {
+    return String(id || '—');
+  }
+
+  // ── Chargement ────────────────────────────────────────────
+
+  function load(container) {
+    container.innerHTML = '<div class="flex-center" style="padding:48px;"><div class="spinner"></div></div>';
+    var pending = 3;
+    function done() { if (--pending === 0) render(container); }
+    var err = function() { done(); };
+    App.call('getEffectifs',    {},   function(d){ _effectifs    = d || []; done(); }, err);
+    App.call('getAffectations', {},   function(d){ _affectations = d || []; done(); }, err);
+    App.call('getMSNList',      null, function(d){ _msnList      = d || []; done(); }, err);
+  }
+
+  // ── Render ────────────────────────────────────────────────
+
+  function render(container) {
+    var today = isoToday();
+
+    var affShow = _affectations.filter(function(a) {
+      if (_filterMsn && String(a.msn_id) !== _filterMsn) return false;
+      if (_filterSearch) {
+        var nom = personneNom(a.personne_id).toLowerCase();
+        if (nom.indexOf(_filterSearch.toLowerCase()) === -1) return false;
+      }
+      return true;
+    });
+
+    affShow.sort(function(a, b) {
+      var c = String(a.msn_id).localeCompare(String(b.msn_id));
+      if (c !== 0) return c;
+      return String(a.date_debut || '').localeCompare(String(b.date_debut || ''));
+    });
+
+    var html = '<div class="page-equipe">';
+
+    // Toolbar
+    html += '<div class="eq-toolbar">';
+    html += '<h2 class="eq-title">Équipe &amp; Affectations</h2>';
+    html += '<div class="eq-toolbar-right">';
+    html += '<input class="form-input" type="text" id="eq-search" placeholder="Rechercher personne…"' +
+            ' value="' + esc(_filterSearch) + '" style="max-width:180px;" />';
+    html += '<select class="select-sm" id="eq-filter-msn"><option value="">Tous les MSN</option>';
+    _msnList.forEach(function(m) {
+      var sel = _filterMsn === String(m.id) ? ' selected' : '';
+      html += '<option value="' + esc(m.id) + '"' + sel + '>MSN ' + esc(m.id) +
+              (m.compagnie ? ' · ' + esc(m.compagnie) : '') + '</option>';
+    });
+    html += '</select>';
+    html += '<button class="btn btn-primary btn-sm" id="eq-btn-new">+ Nouvelle affectation</button>';
+    html += '</div>';
+    html += '</div>';
+
+    // Snapshot du jour
+    html += _renderToday(today);
+
+    // Compteur
+    html += '<div class="eq-count text-muted text-sm">' + affShow.length + ' affectation(s)</div>';
+
+    // Contenu
+    if (affShow.length === 0) {
+      html += '<div class="empty-state" style="margin-top:32px;">';
+      html += '<p class="empty-state-message">Aucune affectation</p>';
+      html += '<p class="empty-state-sub">Cliquez sur "+ Nouvelle affectation" pour commencer.</p>';
+      html += '</div>';
+    } else {
+      html += '<div class="eq-table-wrap">';
+      html += '<table class="data-table">';
+      html += '<thead><tr>';
+      html += '<th>Personne</th><th>MSN</th><th>Station</th>';
+      html += '<th>Début</th><th>Fin</th><th>H/j</th><th>Notes</th><th></th>';
+      html += '</tr></thead>';
+      html += '<tbody>';
+
+      affShow.forEach(function(a) {
+        var isActive = (!a.date_debut || a.date_debut <= today) && (!a.date_fin || a.date_fin >= today);
+        html += '<tr' + (isActive ? ' class="eq-row-active"' : '') + '>';
+        html += '<td><strong>' + esc(personneNom(a.personne_id)) + '</strong></td>';
+        html += '<td>MSN ' + esc(a.msn_id) + '</td>';
+        html += '<td>' + esc(stationLabel(a.station_id)) + '</td>';
+        html += '<td>' + esc(fmt(a.date_debut)) + '</td>';
+        html += '<td>' + esc(fmt(a.date_fin)) + '</td>';
+        html += '<td>' + esc(a.heures_jour !== undefined && a.heures_jour !== '' ? a.heures_jour + ' h' : '—') + '</td>';
+        html += '<td class="text-muted" style="font-size:.8rem;">' + esc(a.notes || '') + '</td>';
+        html += '<td><button class="btn btn-ghost btn-xs eq-del" data-id="' + esc(a.id) + '" title="Supprimer">&#215;</button></td>';
+        html += '</tr>';
+      });
+
+      html += '</tbody></table>';
+      html += '</div>';
+    }
+
+    html += '</div>';
+    container.innerHTML = html;
+    _bind(container);
+  }
+
+  // ── Snapshot du jour ─────────────────────────────────────
+
+  function _renderToday(today) {
+    var actives = _affectations.filter(function(a) {
+      var d1 = String(a.date_debut || '');
+      var d2 = String(a.date_fin   || '');
+      return (!d1 || d1 <= today) && (!d2 || d2 >= today);
+    });
+
+    var html = '<div class="eq-today">';
+    html += '<div class="eq-today-head">Aujourd\'hui';
+
+    if (actives.length === 0) {
+      html += ' · <span class="text-muted" style="font-weight:400;">aucune affectation active</span>';
+      html += '</div></div>';
+      return html;
+    }
+
+    html += ' — ' + actives.length + ' personne(s) affectée(s)</div>';
+    html += '<div class="eq-today-grid">';
+    actives.forEach(function(a) {
+      html += '<div class="eq-today-chip">';
+      html += '<span class="eq-today-nom">' + esc(personneNom(a.personne_id)) + '</span>';
+      html += '<span class="eq-today-sep">›</span>';
+      html += '<span class="eq-today-msn">MSN ' + esc(a.msn_id) + '</span>';
+      html += '<span class="eq-today-st">' + esc(stationLabel(a.station_id)) + '</span>';
+      if (a.heures_jour) html += '<span class="eq-today-h">' + esc(a.heures_jour) + 'h</span>';
+      html += '</div>';
+    });
+    html += '</div></div>';
+    return html;
+  }
+
+  // ── Binding ───────────────────────────────────────────────
+
+  function _bind(container) {
+    var searchEl = container.querySelector('#eq-search');
+    if (searchEl) searchEl.addEventListener('input', function() {
+      _filterSearch = this.value;
+      render(container);
+    });
+
+    var msnSel = container.querySelector('#eq-filter-msn');
+    if (msnSel) msnSel.addEventListener('change', function() {
+      _filterMsn = this.value;
+      render(container);
+    });
+
+    var newBtn = container.querySelector('#eq-btn-new');
+    if (newBtn) newBtn.addEventListener('click', function() { _openNewModal(container); });
+
+    container.querySelectorAll('.eq-del').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var affId = btn.getAttribute('data-id');
+        UI.confirm('Supprimer cette affectation ?').then(function(ok) {
+          if (!ok) return;
+          App.call('deleteAffectation', affId, function() {
+            App.toast('Affectation supprimée', 'success');
+            load(container);
+          }, function(err) {
+            App.toast('Erreur : ' + (err || ''), 'error');
+          });
+        });
+      });
+    });
+  }
+
+  // ── Info opérateur ────────────────────────────────────────
+
+  function _personInfo(personneId) {
+    if (!personneId) return '';
+    var e = _effectifs.find(function(ef){ return String(ef.id) === String(personneId); });
+    if (!e) return '';
+
+    var today = isoToday();
+    var mois  = today.substring(0, 7);
+
+    var isFormation = String(e[mois] || '') === 'Formation';
+
+    var dejaAff = _affectations.filter(function(a) {
+      if (String(a.personne_id) !== String(personneId)) return false;
+      var d1 = String(a.date_debut || ''), d2 = String(a.date_fin || '');
+      return (!d1 || d1 <= today) && (!d2 || d2 >= today);
+    });
+
+    var counts = {};
+    _affectations.forEach(function(a) {
+      if (String(a.personne_id) !== String(personneId)) return;
+      var k = String(a.station_id);
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    var freqSt = Object.keys(counts)
+      .sort(function(a, b){ return counts[b] - counts[a]; })
+      .slice(0, 4);
+
+    var tauxPct = e.taux_dispo != null ? Math.round(parseFloat(e.taux_dispo) * 100) : 100;
+
+    var html = '<div class="aff-info-card">';
+    html += '<div class="aff-info-badges">';
+    if (isFormation) html += '<span class="badge badge-warning">En formation</span>';
+    if (dejaAff.length > 0) {
+      var already = dejaAff.map(function(a){ return 'MSN ' + a.msn_id + ' · ' + a.station_id; }).join(', ');
+      html += '<span class="badge badge-info">Déjà affecté · ' + esc(already) + '</span>';
+    }
+    if (e.type)  html += '<span class="badge badge-muted">' + esc(e.type) + '</span>';
+    if (e.quart) html += '<span class="badge badge-muted">Quart&nbsp;' + esc(e.quart) + '</span>';
+    if (tauxPct < 100) html += '<span class="badge badge-warning">' + tauxPct + '% dispo</span>';
+    html += '</div>';
+
+    if (freqSt.length > 0) {
+      html += '<div class="aff-info-freq">Stations habituelles : ' +
+              freqSt.map(function(s){ return '<strong>' + esc(s) + '</strong>'; }).join(' · ') + '</div>';
+    } else {
+      html += '<div class="aff-info-freq text-muted">Première affectation</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  // ── Modal nouvelle affectation ─────────────────────────────
+
+  function _openNewModal(container) {
+    var today = isoToday();
+
+    // Grouper par EC
+    var byEc = {};
+    _effectifs.forEach(function(e) {
+      var ec = String(e.ec_id || 'Autre');
+      if (!byEc[ec]) byEc[ec] = [];
+      byEc[ec].push(e);
+    });
+
+    var effOpts = Object.keys(byEc).sort().map(function(ec) {
+      var opts = byEc[ec].map(function(e) {
+        var nom = ((e.prenom || '') + ' ' + (e.nom || '')).trim() || String(e.id);
+        var mois = today.substring(0, 7);
+        var flag = String(e[mois] || '') === 'Formation' ? ' [Formation]' : '';
+        return '<option value="' + esc(e.id) + '">' + esc(nom) + esc(flag) + '</option>';
+      }).join('');
+      return '<optgroup label="' + esc(ec) + '">' + opts + '</optgroup>';
+    }).join('');
+
+    var msnOpts = _msnList
+      .filter(function(m){ return m.statut !== 'terminé' && m.statut !== 'annulé'; })
+      .map(function(m) {
+        return '<option value="' + esc(m.id) + '">MSN ' + esc(m.id) +
+               (m.compagnie ? ' · ' + esc(m.compagnie) : '') + '</option>';
+      }).join('');
+
+    var stOpts = (App.state.stations || []).map(function(s) {
+      return '<option value="' + esc(s.id) + '">' + esc(s.id) + '</option>';
+    }).join('');
+
+    var body =
+      '<div class="form-group"><label class="form-label">Personne *</label>' +
+      '<select class="form-input" id="eq-p"><option value="">— Choisir —</option>' + effOpts + '</select>' +
+      '<div id="eq-p-info"></div></div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">MSN *</label>' +
+        '<select class="form-input" id="eq-m"><option value="">— Choisir —</option>' + msnOpts + '</select></div>' +
+        '<div class="form-group"><label class="form-label">Station *</label>' +
+        '<select class="form-input" id="eq-s"><option value="">— Choisir —</option>' + stOpts + '</select></div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">Date début *</label>' +
+        '<input class="form-input" type="date" id="eq-d1" value="' + today + '" /></div>' +
+        '<div class="form-group"><label class="form-label">Date fin</label>' +
+        '<input class="form-input" type="date" id="eq-d2" value="' + today + '" /></div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">Heures / jour</label>' +
+        '<input class="form-input" type="number" id="eq-h" min="0.5" max="24" step="0.5" value="7.5" /></div>' +
+        '<div class="form-group"><label class="form-label">Notes</label>' +
+        '<input class="form-input" type="text" id="eq-n" placeholder="Optionnel" /></div>' +
+      '</div>';
+
+    var footer =
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="eq-save">Enregistrer</button>';
+
+    UI.showModal('Nouvelle affectation', body, footer);
+
+    setTimeout(function() {
+      var pSel    = document.getElementById('eq-p');
+      var infoDiv = document.getElementById('eq-p-info');
+      if (pSel && infoDiv) {
+        pSel.addEventListener('change', function() {
+          infoDiv.innerHTML = _personInfo(this.value);
+        });
+      }
+
+      var saveBtn = document.getElementById('eq-save');
+      if (!saveBtn) return;
+      saveBtn.addEventListener('click', function() {
+        var p  = document.getElementById('eq-p').value;
+        var m  = document.getElementById('eq-m').value;
+        var s  = document.getElementById('eq-s').value;
+        var d1 = document.getElementById('eq-d1').value;
+        var d2 = document.getElementById('eq-d2').value;
+        var h  = parseFloat(document.getElementById('eq-h').value) || 7.5;
+        var n  = document.getElementById('eq-n').value;
+
+        if (!p || !m || !s || !d1) {
+          App.toast('Personne, MSN, station et date de début sont requis', 'warning');
+          return;
+        }
+        saveBtn.disabled = true;
+        App.call('saveAffectation', {
+          personne_id: p, msn_id: m, station_id: s,
+          date_debut: d1, date_fin: d2 || d1,
+          heures_jour: h, notes: n
+        }, function() {
+          UI.hideModal();
+          App.toast('Affectation enregistrée', 'success');
+          load(container);
+        }, function(err) {
+          saveBtn.disabled = false;
+          App.toast('Erreur : ' + (err || ''), 'error');
+        });
+      });
+    }, 50);
+  }
+
+  // ── Point d'entrée ────────────────────────────────────────
+
+  function renderEntry(container) {
+    if (!App.hasPermission('voir_equipe')) {
+      container.innerHTML = '<div class="empty-state" style="margin-top:60px;"><p class="empty-state-message">Accès refusé</p></div>';
+      return;
+    }
+    load(container);
+  }
+
+  return { render: renderEntry };
+
+})();
+</script>
+
+<style>
+/* ── page-equipe ── */
+.page-equipe { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
+
+.eq-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.eq-title { font-size: 1.1rem; font-weight: 700; margin: 0; }
+.eq-toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.eq-count { padding: 0 2px; }
+
+.eq-table-wrap { overflow-x: auto; border-radius: 8px; border: 1px solid var(--border); }
+
+.eq-row-active td:first-child { border-left: 3px solid var(--primary, #0ea5e9); padding-left: 9px; }
+
+.eq-today {
+  background: var(--surface-2); border-radius: 8px; padding: 12px 16px;
+  border: 1px solid var(--border);
+}
+.eq-today-head {
+  font-weight: 700; font-size: .85rem; margin-bottom: 10px;
+  color: var(--primary, #0ea5e9);
+}
+.eq-today-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.eq-today-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--surface-1, var(--surface)); border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 10px; font-size: .82rem;
+}
+.eq-today-nom  { font-weight: 600; }
+.eq-today-sep  { color: var(--muted); }
+.eq-today-msn  { color: var(--primary, #0ea5e9); font-size: .8rem; }
+.eq-today-st   { color: var(--muted); font-size: .8rem; }
+.eq-today-h    {
+  background: var(--surface-2); color: var(--text);
+  padding: 1px 6px; border-radius: 4px; font-size: .75rem; font-weight: 600;
+}
+
+.aff-info-card {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 8px 12px; margin-top: 6px; font-size: .82rem;
+}
+.aff-info-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.aff-info-freq { color: var(--muted); font-size: .8rem; }
+</style>

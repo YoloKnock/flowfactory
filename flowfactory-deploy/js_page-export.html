@@ -1,0 +1,152 @@
+<script>
+// ============================================================
+// page-export.html — Export CSV des données de l'application
+// ============================================================
+
+var PageExport = (function() {
+  'use strict';
+
+  function init() {
+    var container = document.getElementById('page-container');
+    var today = new Date().toISOString().split('T')[0];
+    var dateDebut3m = new Date(); dateDebut3m.setMonth(dateDebut3m.getMonth() - 3);
+    var debut3m = dateDebut3m.toISOString().split('T')[0];
+
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div><div class="page-title">Export des données</div>' +
+        '<div class="page-subtitle">Téléchargez les données en CSV (ouvrable dans Excel)</div></div>' +
+      '</div>' +
+
+      // Filtre période
+      '<div class="card" style="margin-bottom:20px;">' +
+        '<div class="card-header"><div class="card-title">Période</div></div>' +
+        '<div style="display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap;">' +
+          '<div class="form-group" style="margin:0;">' +
+            '<label class="form-label">Du</label>' +
+            '<input type="date" id="exp-debut" class="form-input" style="width:160px;" value="' + debut3m + '">' +
+          '</div>' +
+          '<div class="form-group" style="margin:0;">' +
+            '<label class="form-label">Au</label>' +
+            '<input type="date" id="exp-fin" class="form-input" style="width:160px;" value="' + today + '">' +
+          '</div>' +
+          '<button class="btn btn-ghost btn-sm" onclick="PageExport._resetPeriod()">Tout exporter</button>' +
+        '</div>' +
+      '</div>' +
+
+      // Exports disponibles
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">' +
+
+        // Production
+        '<div class="card">' +
+          '<div class="card-header"><div class="card-title">Production</div></div>' +
+          '<p style="font-size:13px;color:var(--text-muted);margin-bottom:16px;">' +
+            'Toutes les opérations de suivi : MSN, atelier, statut, dates planifiées / réelles, notes.' +
+          '</p>' +
+          '<button class="btn btn-primary" id="btn-exp-prod">&#8595; Exporter Production (CSV)</button>' +
+        '</div>' +
+
+        // Incidents
+        '<div class="card">' +
+          '<div class="card-header"><div class="card-title">Incidents</div></div>' +
+          '<p style="font-size:13px;color:var(--text-muted);margin-bottom:16px;">' +
+            'Tous les incidents : description, MSN, atelier, priorité, statut, impact en jours.' +
+          '</p>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<button class="btn btn-primary" id="btn-exp-inc-all">&#8595; Tous les incidents</button>' +
+            '<button class="btn btn-secondary" id="btn-exp-inc-ouverts">Incidents ouverts</button>' +
+          '</div>' +
+        '</div>' +
+
+      '</div>' +
+
+      // Info Sheet
+      '<div class="card" style="margin-top:20px;">' +
+        '<div class="card-header"><div class="card-title">Base de données</div></div>' +
+        '<p style="font-size:13px;color:var(--text-muted);margin-bottom:12px;">' +
+          'Le Google Spreadsheet contenant toutes les données de l\'application.' +
+        '</p>' +
+        '<div id="sheet-url-container"><span style="font-size:13px;color:var(--text-muted);">Chargement...</span></div>' +
+      '</div>';
+
+    // Listeners
+    document.getElementById('btn-exp-prod').addEventListener('click', function() {
+      exportData('production');
+    });
+    document.getElementById('btn-exp-inc-all').addEventListener('click', function() {
+      exportData('incidents', '');
+    });
+    document.getElementById('btn-exp-inc-ouverts').addEventListener('click', function() {
+      exportData('incidents', 'en_cours');
+    });
+
+    // Charge l'URL du Sheet
+    google.script.run
+      .withSuccessHandler(function(url) {
+        var el = document.getElementById('sheet-url-container');
+        if (el) el.innerHTML =
+          '<a href="' + url + '" target="_blank" class="btn btn-secondary btn-sm">' +
+          '&#x1F517; Ouvrir le Google Sheet</a>' +
+          '<span style="font-size:11px;color:var(--text-muted);display:block;margin-top:6px;">' + url + '</span>';
+      })
+      .withFailureHandler(function() {})
+      .getSpreadsheetUrl();
+  }
+
+  function exportData(type, statut) {
+    var debut = document.getElementById('exp-debut').value || '';
+    var fin   = document.getElementById('exp-fin').value   || '';
+    var btnId = type === 'production' ? 'btn-exp-prod'
+              : statut === 'en_cours' ? 'btn-exp-inc-ouverts'
+              : 'btn-exp-inc-all';
+    var btn = document.getElementById(btnId);
+    UI.btnLoading(btn);
+
+    var now = new Date().toISOString().split('T')[0];
+
+    if (type === 'production') {
+      google.script.run
+        .withSuccessHandler(function(csv) {
+          UI.btnReset(btn);
+          _download(csv, 'production_' + now + '.csv');
+        })
+        .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+        .exportProduction({ date_debut: debut, date_fin: fin });
+    } else {
+      google.script.run
+        .withSuccessHandler(function(csv) {
+          UI.btnReset(btn);
+          _download(csv, 'incidents_' + (statut || 'tous') + '_' + now + '.csv');
+        })
+        .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+        .exportIncidents({ statut: statut });
+    }
+  }
+
+  /**
+   * Déclenche le téléchargement d'une chaîne CSV dans le navigateur.
+   */
+  function _download(csvString, filename) {
+    // Ajoute BOM UTF-8 pour que Excel l'ouvre correctement avec les accents
+    var bom = '\uFEFF';
+    var blob = new Blob([bom + csvString], { type: 'text/csv;charset=utf-8;' });
+    var url  = URL.createObjectURL(blob);
+    var a    = document.createElement('a');
+    a.href     = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    App.toast('Export téléchargé : ' + filename, 'success');
+  }
+
+  return {
+    init: init,
+    _resetPeriod: function() {
+      document.getElementById('exp-debut').value = '';
+      document.getElementById('exp-fin').value   = '';
+    }
+  };
+})();
+</script>

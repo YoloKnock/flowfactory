@@ -1,0 +1,1614 @@
+<script>
+// ============================================================
+// page-stations.html — Gestion des Stations et Flux visuel
+// ============================================================
+
+var PageStations = (function () {
+  'use strict';
+
+  var _activeTab   = 'flux';
+  var _activeEcId  = null;
+  var _planning    = [];
+  var _linkMode    = false;
+  var _linkSource  = null;
+  var _svgPositions = {};      // cache des positions libres : stId → {x, y}
+  var _etpData  = [];   // ETP par EC/mois chargé au démarrage
+
+  // Dimensions fixes des boîtes station
+  var BOX_W = 180;
+  var BOX_H = 100;
+
+  function esc(str) {
+    return String(str||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  // ── Normalise le mode_fonctionnement (corrige les artefacts date Sheets) ──
+  function normalizeMode(mode) {
+    var s = String(mode || '');
+    // Si Sheets a sérialisé la cellule comme une date ISO (ex: "1900-01-01T...")
+    if (/^\d{4}-/.test(s)) return '1/8';
+    return s || '1/8';
+  }
+
+  // ── Durée en jours d'une station (cycle / heures_jour) ──
+  function calcDuree(station) {
+    var modeStr  = normalizeMode(station.mode_fonctionnement);
+    var quarts   = parseInt(modeStr.split('/')[0], 10) || 1;
+    var tEff     = parseFloat(station.temps_effectif_quart_h) || 0;
+    var tCycle   = parseFloat(station.temps_cycle_h) || 0;
+    var hJour    = quarts * tEff;
+    if (hJour <= 0 || tCycle <= 0) return '—';
+    return Math.ceil(tCycle / hJour) + ' j';
+  }
+
+  // ── Libellé lisible du mode (quarts/jour) ───────────────
+  function modeLabel(mode) {
+    var n = parseInt(normalizeMode(mode).split('/')[0], 10) || 1;
+    if (n < 1 || n > 3) n = 1;
+    return { 1: '1 quart/j', 2: '2 quarts/j', 3: '3 quarts/j' }[n];
+  }
+
+  // ── Format court pour SVG (ex: "2/8") ───────────────────
+  function modeRaw(mode) {
+    var n = parseInt(normalizeMode(mode).split('/')[0], 10) || 1;
+    if (n < 1 || n > 3) n = 1;
+    return n + '/8';
+  }
+
+  // ── Capacité max simultanée et journalière ───────────────
+  // Retourne { simult: X, hJour: Y }
+  // simult = nb_batis × nb_pers_bati_quart (pers. en même temps)
+  // hJour  = simult × quarts × tEff (heures-personnes / jour)
+  function calcCapaciteMax(station) {
+    var quarts  = parseInt(normalizeMode(station.mode_fonctionnement).split('/')[0], 10) || 1;
+    var tEff    = parseFloat(station.temps_effectif_quart_h) || 6.5;
+    var nbBatis = Math.max(1, parseInt(station.nb_batis) || 1);
+    var nbPers  = parseInt(station.nb_pers_max_bati_quart) || 0;
+    var simult  = nbBatis * nbPers;            // pers simultanées (1 quart)
+    var hJour   = simult * quarts * tEff;      // h-personnes par jour
+    return { simult: simult, hJour: Math.round(hJour * 10) / 10 };
+  }
+
+  // ── ETP de l'EC pour le mois en cours (ou mois le plus récent) ──
+  function getEcEtpCurrentMonth(ecId) {
+    var now  = new Date();
+    var mois = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    var rows = _etpData.filter(function(r) { return String(r.ec_id) === String(ecId); });
+    var row  = rows.find(function(r) { return r.mois === mois; });
+    if (!row) {
+      // mois le plus récent disponible
+      rows.sort(function(a, b) { return a.mois > b.mois ? -1 : 1; });
+      row = rows[0];
+    }
+    return row ? (parseFloat(row.etp) || 0) : 0;
+  }
+
+  // ── Nombre de jours travaillés entre deux dates pour une station ────────
+  function _workingDaysBetween(dateStartStr, dateEndStr, joursStr) {
+    var dayMap = { 'dim':0, 'lun':1, 'mar':2, 'mer':3, 'jeu':4, 'ven':5, 'sam':6 };
+    var jours  = String(joursStr || 'lun,mar,mer,jeu,ven').split(',');
+    var workDows = jours.map(function(j){ return dayMap[j.trim()]; }).filter(function(d){ return d !== undefined; });
+    var d1 = new Date(dateStartStr); d1.setHours(0,0,0,0);
+    var d2 = new Date(dateEndStr);   d2.setHours(0,0,0,0);
+    if (isNaN(d1) || isNaN(d2) || d1 >= d2) return 1;
+    var count = 0;
+    var cur = new Date(d1);
+    while (cur < d2) {
+      if (workDows.indexOf(cur.getDay()) !== -1) count++;
+      cur.setDate(cur.getDate() + 1);
+    }
+    return Math.max(1, count);
+  }
+
+  // ── Besoin en personnes : charge / durée planifiée ───────────────────────
+  // besoin_brut = ceil(nb_MSN × cycle_h / (planned_days × nb_quarts × teff_h))
+  // planned_days = jours travaillés entre date_debut_prev et date_fin_prev
+  // Besoin effectif = min(brut, nb_batis × pers_max_bati_quart)
+  // Retourne { brut, effectif, goulot } ou null si pas de données
+  function calcBesoinPersonnes(station, stationsEC, ecEtp) {
+    var modeStr  = normalizeMode(station.mode_fonctionnement);
+    var nbQuarts = parseInt(modeStr.split('/')[0], 10) || 1;
+    var tEff     = parseFloat(station.temps_effectif_quart_h) || 6.5;
+    var cycleH   = parseFloat(station.temps_cycle_h) || 0;
+    var capMax   = Math.max(1, parseInt(station.nb_batis) || 1) *
+                   (parseInt(station.nb_pers_max_bati_quart) || 0);
+    if (cycleH <= 0) return null;
+
+    // Lignes planning actives pour cette station
+    var lines = _planning.filter(function(l) {
+      return String(l.station_id) === String(station.id) &&
+             (l.statut === 'en_cours' || l.statut === 'bloqué');
+    });
+    var nbMSN = lines.length;
+    if (nbMSN === 0) return { brut: 0, effectif: 0, goulot: false };
+
+    // Durée prévue moyenne (jours ouvrés) à partir des dates planning
+    var totalDays = 0;
+    lines.forEach(function(l) {
+      if (l.date_debut_prev && l.date_fin_prev) {
+        totalDays += _workingDaysBetween(l.date_debut_prev, l.date_fin_prev, station.jours_travail);
+      } else {
+        totalDays += Math.max(1, Math.ceil(cycleH / (nbQuarts * tEff)));
+      }
+    });
+    var avgDays = Math.max(1, Math.round(totalDays / nbMSN));
+
+    var brut     = Math.ceil(nbMSN * cycleH / (avgDays * nbQuarts * tEff));
+    var effectif = capMax > 0 ? Math.min(brut, capMax) : brut;
+    return { brut: brut, effectif: effectif, goulot: capMax > 0 && brut > capMax };
+  }
+
+  function getPrecedentes(stId) {
+    return (App.state.dependances||[])
+      .filter(function(d){ return String(d.station_id)===String(stId); })
+      .map(function(d){ return d.station_precedente_id; });
+  }
+
+  function getSuivantes(stId) {
+    return (App.state.dependances||[])
+      .filter(function(d){ return String(d.station_precedente_id)===String(stId); })
+      .map(function(d){ return d.station_id; });
+  }
+
+  // ── MSN actuellement en cours dans cette station ─────────
+  function getMSNAtStation(stId) {
+    return _planning
+      .filter(function(l){ return String(l.station_id)===String(stId) && (l.statut==='en_cours'||l.statut==='bloqué'); })
+      .sort(function(a,b){ return String(a.date_debut_prev).localeCompare(String(b.date_debut_prev)); });
+  }
+
+  // Formate une date courte
+  function fmtD(d) {
+    if (!d || d==='' ) return '—';
+    var dt = new Date(d); if (isNaN(dt)) return '—';
+    return dt.toLocaleDateString('fr-FR',{day:'2-digit',month:'short'});
+  }
+
+  // ── Render principal ──────────────────────────────────────
+  function render(container) {
+    _activeTab = _activeTab || 'flux';
+
+    var canEdit  = App.state.user && (App.state.user.permissions||[]).indexOf('editer_stations')  !== -1;
+    var canAdmin = App.state.user && (App.state.user.permissions||[]).indexOf('configurer_site') !== -1;
+
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Stations</div>' +
+          '<div class="page-subtitle">Postes de travail, flux de production et positions MSN</div>' +
+        '</div>' +
+        '<div class="page-actions" id="st-page-actions"></div>' +
+      '</div>' +
+      '<div class="tabs" id="st-tabs">' +
+        '<button class="tab-btn' + (_activeTab==='flux'?' active':'') + '" data-tab="flux">Flux visuel</button>' +
+        '<button class="tab-btn' + (_activeTab==='liste'?' active':'') + '" data-tab="liste">Liste détaillée</button>' +
+        '<button class="tab-btn' + (_activeTab==='global'?' active':'') + '" data-tab="global">Vue globale</button>' +
+      '</div>' +
+      '<div id="st-tab-content"></div>';
+
+    container.querySelectorAll('#st-tabs .tab-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        _activeTab = btn.getAttribute('data-tab');
+        container.querySelectorAll('#st-tabs .tab-btn').forEach(function(b){ b.classList.remove('active'); });
+        btn.classList.add('active');
+        renderTabContent(container, canEdit, canAdmin);
+      });
+    });
+
+    // Charger le planning + les positions + les ETP en parallèle
+    var _pending = 3;
+    function _onReady() { if (--_pending === 0) renderTabContent(container, canEdit, canAdmin); }
+
+    App.call('getPlanning', {}, function(data) {
+      _planning = data || [];
+      _onReady();
+    }, function() { _planning = []; _onReady(); });
+
+    App.call('getStationPositions', null, function(data) {
+      _svgPositions = data || {};
+      _onReady();
+    }, function() { _svgPositions = {}; _onReady(); });
+
+    App.call('getETP', null, function(data) {
+      _etpData = Array.isArray(data) ? data : [];
+      _onReady();
+    }, function() { _etpData = []; _onReady(); });
+  }
+
+  function renderTabContent(container, canEdit, canAdmin) {
+    var actionsEl = container.querySelector('#st-page-actions');
+    var contentEl = container.querySelector('#st-tab-content');
+    if (_activeTab === 'liste') {
+      renderActionsListe(actionsEl, canEdit, canAdmin, container);
+      renderListe(contentEl, canEdit);
+    } else if (_activeTab === 'global') {
+      actionsEl.innerHTML = '';
+      renderFluxGlobal(contentEl);
+    } else {
+      renderActionsFlux(actionsEl, canEdit, container);
+      renderFluxVisuel(contentEl, container, canEdit);
+    }
+  }
+
+  // ── Actions Liste ────────────────────────────────────────
+  function renderActionsListe(actionsEl, canEdit, canAdmin, container) {
+    var html = '';
+    if (canEdit) html += '<button class="btn btn-primary" id="btn-add-station"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Ajouter une station</button>';
+    if (canAdmin) html += '<button class="btn btn-ghost" id="btn-manage-ecs">ECs</button>';
+    actionsEl.innerHTML = html;
+    if (canEdit) {
+      var b = actionsEl.querySelector('#btn-add-station');
+      if (b) b.addEventListener('click', function(){ openStationModal(null, container); });
+    }
+    if (canAdmin) {
+      var b2 = actionsEl.querySelector('#btn-manage-ecs');
+      if (b2) b2.addEventListener('click', function(){ openECsModal(container); });
+    }
+  }
+
+  // ── Actions Flux ─────────────────────────────────────────
+  function renderActionsFlux(actionsEl, canEdit, container) {
+    var html = '';
+    if (canEdit) {
+      html += '<button class="btn ' + (_linkMode ? 'btn-warning' : 'btn-ghost') + '" id="btn-link-mode">' +
+        (_linkMode
+          ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>Quitter le mode connexion'
+          : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Mode connexion') +
+        '</button>';
+      html += '<button class="btn btn-primary" id="btn-add-station-flux"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Ajouter</button>';
+    }
+    actionsEl.innerHTML = html;
+
+    var bLink = actionsEl.querySelector('#btn-link-mode');
+    if (bLink) bLink.addEventListener('click', function() {
+      _linkMode   = !_linkMode;
+      _linkSource = null;
+      renderActionsFlux(actionsEl, canEdit, container);
+      renderTabContent(document.getElementById('page-content'), canEdit,
+        App.state.user && (App.state.user.permissions||[]).indexOf('configurer_site')!==-1);
+    });
+
+    var bAdd = actionsEl.querySelector('#btn-add-station-flux');
+    if (bAdd) bAdd.addEventListener('click', function(){ openStationModal(null, document.getElementById('page-content')); });
+  }
+
+  // ── Onglet Liste ─────────────────────────────────────────
+  function renderListe(contentEl, canEdit) {
+    var stations = App.state.stations || [];
+
+    if (!stations.length) {
+      contentEl.innerHTML = '<div class="card">' + UI.emptyState('Aucune station configurée.') + '</div>';
+      return;
+    }
+
+    var ecs = _getFilteredEcs();
+    if (!ecs.length) ecs = App.state.ecs || [];
+
+    var html = '';
+    ecs.forEach(function(ec) {
+      var ecSt = stations.filter(function(s){ return String(s.ec_id)===String(ec.id); });
+      if (!ecSt.length) return;
+
+      html += '<div class="card" style="margin-bottom:16px;">' +
+        '<div class="card-header">' +
+          '<div class="flex items-center gap-2">' +
+            '<span style="width:12px;height:12px;border-radius:50%;background:' + esc(ec.couleur||'#94a3b8') + ';display:inline-block;"></span>' +
+            '<span class="card-title">' + esc(ec.nom) + '</span>' +
+            '<span class="badge badge-muted">' + ecSt.length + ' station' + (ecSt.length>1?'s':'') + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="table-wrapper"><table class="table">' +
+          '<thead><tr>' +
+            '<th>Station</th>' +
+            '<th>Bâtis</th>' +
+            '<th>Quarts / jour</th>' +
+            '<th>Pers. max / bâti</th>' +
+            '<th>Cycle (h)</th>' +
+            '<th>Durée (j)</th>' +
+            '<th>Précédentes</th>' +
+            '<th>Statut</th>' +
+            (canEdit ? '<th></th>' : '') +
+          '</tr></thead><tbody>';
+
+      ecSt.forEach(function(st) {
+        var prec  = getPrecedentes(st.id);
+        var actif = st.actif===true||st.actif==='TRUE'||st.actif==='1'||st.actif===1;
+        var msnIci = getMSNAtStation(st.id);
+
+        html += '<tr>' +
+          '<td>' +
+            '<code style="font-family:monospace;font-size:12px;color:var(--accent);">' + esc(st.id) + '</code>' +
+            (msnIci.length ? '<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:3px;">' +
+              msnIci.slice(0,4).map(function(l){
+                var c = l.statut==='bloqué' ? '#ef4444' : '#3b82f6';
+                return '<span style="font-size:10px;padding:1px 6px;border-radius:3px;background:'+c+'22;color:'+c+';border:1px solid '+c+'44;" title="Arrivée : '+fmtD(l.date_debut_prev)+' · Sortie prév. : '+fmtD(l.date_fin_prev)+'">'+esc(l.msn_id)+'</span>';
+              }).join('') +
+            '</div>' : '') +
+          '</td>' +
+          '<td>' + (st.nb_batis||'—') + '</td>' +
+          '<td><span class="badge badge-info">' + esc(modeLabel(st.mode_fonctionnement)) + '</span></td>' +
+          '<td>' + (st.nb_pers_max_bati_quart||'—') + '</td>' +
+          '<td>' + (st.temps_cycle_h||'—') + '</td>' +
+          '<td><strong>' + calcDuree(st) + '</strong></td>' +
+          '<td>' + (prec.length
+            ? prec.map(function(p){ return '<code style="font-size:11px;background:var(--surface-2);padding:1px 5px;border-radius:4px;">'+esc(p)+'</code>'; }).join(' ')
+            : '<span style="color:var(--muted);">—</span>') +
+          '</td>' +
+          '<td>' + (actif ? '<span class="badge badge-success">Actif</span>' : '<span class="badge badge-muted">Inactif</span>') + '</td>' +
+          (canEdit ? '<td><div class="table-actions">' +
+            '<button class="btn btn-ghost btn-sm" data-action="edit" data-id="' + esc(st.id) + '">Modifier</button>' +
+            '<button class="btn btn-danger btn-sm" data-action="del" data-id="' + esc(st.id) + '">Supprimer</button>' +
+          '</div></td>' : '') +
+        '</tr>';
+      });
+
+      html += '</tbody></table></div></div>';
+    });
+
+    contentEl.innerHTML = html;
+
+    contentEl.addEventListener('click', function(e) {
+      var btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      var action = btn.getAttribute('data-action');
+      var id     = btn.getAttribute('data-id');
+      if (action === 'edit') {
+        var st = (App.state.stations||[]).find(function(s){ return String(s.id)===String(id); });
+        if (st) openStationModal(st, document.getElementById('page-content'));
+      } else if (action === 'del') {
+        UI.confirm('Supprimer la station ' + id + ' ?', function() {
+          App.call('deleteStation', id, function() {
+            App.state.stations   = (App.state.stations||[]).filter(function(s){ return String(s.id)!==String(id); });
+            App.state.dependances = (App.state.dependances||[]).filter(function(d){ return String(d.station_id)!==String(id) && String(d.station_precedente_id)!==String(id); });
+            App.toast('Station supprimée.','success');
+            render(document.getElementById('page-content'));
+          });
+        });
+      }
+    });
+  }
+
+  // ── ECs filtrés selon l'UAP actif (sidebar) ─────────────────
+  function _getFilteredEcs() {
+    var allEcs = App.state.ecs || [];
+    console.log('[UAP] activeUap=', App.activeUap,
+      'ecs=', allEcs.map(function(e){ return e.id + '(uap:' + e.uap_id + ')'; }));
+    if (!App.activeUap) return allEcs;
+    var uapEcIds = App.getActiveUapEcIds();
+    console.log('[UAP] uapEcIds=', uapEcIds);
+    var result = allEcs.filter(function(ec){ return uapEcIds.indexOf(String(ec.id)) !== -1; });
+    console.log('[UAP] filteredEcs=', result.map(function(e){ return e.id; }));
+    return result;
+  }
+
+  // ── Calcul layout d'un EC (sans polluer _svgPositions) ───
+  function _computeEcLayout(ecStations, ecDeps, forceAuto) {
+    // Réutilise les positions stockées si disponibles, sinon auto-layout isolé
+    // forceAuto = true : toujours calculer (utilisé par la vue globale pour un layout prévisible)
+    var hasAll = !forceAuto && ecStations.length > 0 && ecStations.every(function(s){ return _svgPositions[s.id]; });
+    var result = {};
+    if (hasAll) {
+      ecStations.forEach(function(s){ result[s.id] = { x: _svgPositions[s.id].x, y: _svgPositions[s.id].y }; });
+    } else {
+      var depth = {};
+      ecStations.forEach(function(s){ depth[s.id] = 0; });
+      for (var it = 0; it < ecStations.length; it++) {
+        ecStations.forEach(function(s) {
+          var precs = ecDeps.filter(function(d){ return String(d.station_id)===String(s.id); });
+          if (precs.length) {
+            var mx = precs.reduce(function(m,d){ return Math.max(m, depth[d.station_precedente_id]||0); }, 0);
+            depth[s.id] = Math.max(depth[s.id], mx + 1);
+          }
+        });
+      }
+      var cols = {};
+      ecStations.forEach(function(s){ var d=depth[s.id]||0; if(!cols[d]) cols[d]=[]; cols[d].push(s); });
+      var colKeys = Object.keys(cols).map(Number).sort(function(a,b){return a-b;});
+      var COL_GAP=80, ROW_GAP=24, PAD=16;
+      var maxRows = colKeys.reduce(function(m,k){ return Math.max(m,cols[k].length); },0);
+      var totalH  = maxRows*(BOX_H+ROW_GAP)-ROW_GAP+PAD*2;
+      colKeys.forEach(function(col,ci){
+        var colSt=cols[col], colH=colSt.length*(BOX_H+ROW_GAP)-ROW_GAP;
+        var startY = PAD + (totalH-PAD*2-colH)/2;
+        colSt.forEach(function(s,ri){
+          result[s.id] = { x: PAD+ci*(BOX_W+COL_GAP), y: startY+ri*(BOX_H+ROW_GAP) };
+        });
+      });
+    }
+    return result;
+  }
+
+  // ── Vue globale : SVG flux EC (par UAP) + matrice MSN × EC ──
+  function renderFluxGlobal(contentEl) {
+    var allSt   = App.state.stations   || [];
+    var allDeps = App.state.dependances || [];
+    var ecs     = _getFilteredEcs();
+    if (!ecs.length) ecs = App.state.ecs || [];
+
+    if (!ecs.length || !allSt.length) {
+      contentEl.innerHTML = '<div class="card">' + UI.emptyState('Aucune station configurée.') + '</div>';
+      return;
+    }
+
+    // ── Regrouper les ECs par UAP ───────────────────────────────
+    var uaps = (App.state.uaps || []).slice().sort(function(a, b) {
+      return (parseInt(a.ordre) || 0) - (parseInt(b.ordre) || 0);
+    });
+    var uapEcsMap = App.state.uap_ecs || {};
+
+    var groups = [];
+    uaps.forEach(function(uap) {
+      var ecIds = uapEcsMap[String(uap.id)] || [];
+      var uapEcList = ecs.filter(function(ec) { return ecIds.indexOf(String(ec.id)) !== -1; });
+      if (!uapEcList.length) return;
+      groups.push({ uap: uap, ecs: _sortEcsByFlow(uapEcList, allSt, allDeps) });
+    });
+    // ECs orphelins (pas dans un UAP connu)
+    var allGrouped = {};
+    groups.forEach(function(g) { g.ecs.forEach(function(e) { allGrouped[String(e.id)] = true; }); });
+    var ungrouped = ecs.filter(function(ec) { return !allGrouped[String(ec.id)]; });
+    if (ungrouped.length) {
+      groups.push({ uap: { nom: 'Autres', id: '_other', couleur: '#64748b' }, ecs: _sortEcsByFlow(ungrouped, allSt, allDeps) });
+    }
+
+    if (!groups.length) {
+      contentEl.innerHTML = '<div class="card">' + UI.emptyState('Aucun EC configuré.') + '</div>';
+      return;
+    }
+
+    // ECs dans l'ordre global (UAP1 ECs … UAP2 ECs …)
+    var ecsSorted = groups.reduce(function(a, g) { return a.concat(g.ecs); }, []);
+
+    // ── MSN filtrés : seulement ceux ayant des lignes dans les stations des ECs filtrés ──
+    var ecStIds = {};
+    ecsSorted.forEach(function(ec) {
+      allSt.filter(function(s) { return String(s.ec_id) === String(ec.id); })
+            .forEach(function(s) { ecStIds[String(s.id)] = true; });
+    });
+    var msnIds = [];
+    var msnSeen = {};
+    _planning.forEach(function(l) {
+      if (!ecStIds[String(l.station_id)]) return;
+      var id = String(l.msn_id);
+      if (!msnSeen[id]) { msnSeen[id] = true; msnIds.push(id); }
+    });
+    msnIds.sort(function(a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
+
+    if (!msnIds.length) {
+      contentEl.innerHTML = '<div class="card"><div class="empty-state"><div class="empty-state-message">Aucune donnée de planning disponible</div></div></div>';
+      return;
+    }
+
+    // Index planning
+    var planIdx = {};
+    _planning.forEach(function(l) {
+      var m = String(l.msn_id);
+      if (!planIdx[m]) planIdx[m] = {};
+      planIdx[m][String(l.station_id)] = l;
+    });
+
+    function cellData(msnId, ec) {
+      var stIds = allSt.filter(function(s) { return String(s.ec_id) === String(ec.id); }).map(function(s) { return String(s.id); });
+      if (!stIds.length) return null;
+      var msnPlan = planIdx[msnId] || {};
+      var total = 0, done = 0, inProgress = 0, blocked = 0;
+      stIds.forEach(function(sid) {
+        var l = msnPlan[sid];
+        if (!l) return;
+        total++;
+        if (l.statut === 'terminé') done++;
+        else if (l.statut === 'bloqué') blocked++;
+        else if (l.statut === 'en_cours') inProgress++;
+      });
+      if (!total) return null;
+      var pct = Math.round((done / total) * 100);
+      var kind = done === total ? 'done' : blocked > 0 ? 'blocked' : inProgress > 0 ? 'active' : 'pending';
+      return { pct: pct, kind: kind, done: done, total: total, inProgress: inProgress, blocked: blocked };
+    }
+
+    // ── SVG par UAP ─────────────────────────────────────────────
+    var svgSections = groups.map(function(g) {
+      return '<div style="margin-bottom:16px;">' + _renderEcFlowSvg(g.ecs, allSt, allDeps, g.uap) + '</div>';
+    }).join('');
+
+    // ── Matrice avec rangée d'en-tête UAP ───────────────────────
+    // Précompute : premier EC de chaque groupe (pour les bordures de séparation UAP)
+    var firstInGroup = {};
+    groups.forEach(function(g) {
+      if (g.ecs.length) firstInGroup[String(g.ecs[0].id)] = g.uap;
+    });
+
+    var uapHeaderRow = '<tr>' +
+      '<th rowspan="3" style="min-width:90px;padding:8px 12px;position:sticky;left:0;z-index:3;background:var(--surface);border-bottom:2px solid var(--border);">MSN</th>';
+    groups.forEach(function(g) {
+      var col = g.uap.couleur || '#64748b';
+      uapHeaderRow += '<th colspan="' + g.ecs.length + '" style="text-align:center;padding:6px 10px;' +
+        'border-left:2px solid ' + col + ';background:' + col + '1a;' +
+        'font-size:11px;font-weight:700;color:' + col + ';letter-spacing:.5px;">' +
+        esc(g.uap.nom) + '</th>';
+    });
+    uapHeaderRow += '</tr>';
+
+    var ecHeaderRow = '<tr>';
+    ecsSorted.forEach(function(ec) {
+      var uap = firstInGroup[String(ec.id)];
+      var bl = uap ? 'border-left:2px solid ' + (uap.couleur || '#64748b') : 'border-left:1px solid var(--border)';
+      ecHeaderRow += '<th style="padding:8px 10px;text-align:center;min-width:80px;' + bl + ';">' +
+        '<div style="display:flex;align-items:center;justify-content:center;gap:5px;">' +
+          '<span style="width:8px;height:8px;border-radius:50%;background:' + esc(ec.couleur || '#94a3b8') + ';flex-shrink:0;display:inline-block;"></span>' +
+          '<span style="font-size:11px;font-weight:600;white-space:nowrap;">' + esc(ec.nom) + '</span>' +
+        '</div></th>';
+    });
+    ecHeaderRow += '</tr>';
+
+    var stRow = '<tr style="border-bottom:2px solid var(--border);">';
+    ecsSorted.forEach(function(ec) {
+      var nb = allSt.filter(function(s) { return String(s.ec_id) === String(ec.id); }).length;
+      var uap = firstInGroup[String(ec.id)];
+      var bl = uap ? 'border-left:2px solid var(--border)' : 'border-left:1px solid var(--border)';
+      stRow += '<td style="text-align:center;padding:2px 10px;font-size:10px;color:var(--muted);' + bl + ';">' + nb + ' st.</td>';
+    });
+    stRow += '</tr>';
+
+    var tbody = '';
+    msnIds.forEach(function(msnId) {
+      var allLines = _planning.filter(function(l) { return String(l.msn_id) === msnId; });
+      var msnTermine = allLines.length > 0 && allLines.every(function(l) { return l.statut === 'terminé'; });
+      var msnBloque  = allLines.some(function(l) { return l.statut === 'bloqué'; });
+      var msnBadge   = msnTermine ? ' <span style="color:var(--success);font-size:10px;">✓</span>' :
+                       msnBloque  ? ' <span style="color:var(--danger);font-size:10px;">⚠</span>' : '';
+
+      tbody += '<tr style="border-bottom:1px solid var(--border);">' +
+        '<td style="font-weight:600;font-size:13px;padding:8px 12px;white-space:nowrap;position:sticky;left:0;z-index:1;background:var(--surface);">' +
+          esc(msnId) + msnBadge + '</td>';
+
+      ecsSorted.forEach(function(ec) {
+        var uap = firstInGroup[String(ec.id)];
+        var bl = uap ? 'border-left:2px solid var(--border)' : 'border-left:1px solid var(--border)';
+        var cd = cellData(msnId, ec);
+        if (!cd) {
+          tbody += '<td style="' + bl + ';padding:6px;"></td>';
+        } else {
+          var bg, fg, barBg, label;
+          if (cd.kind === 'done')    { bg='rgba(16,185,129,0.12)'; fg='var(--success)'; barBg='var(--success)'; label='100%'; }
+          else if (cd.kind === 'blocked') { bg='rgba(239,68,68,0.10)'; fg='var(--danger)'; barBg='var(--danger)'; label=cd.pct+'%'; }
+          else if (cd.kind === 'active')  { bg='rgba(59,130,246,0.10)'; fg='var(--accent)'; barBg='var(--accent)'; label=cd.pct+'%'; }
+          else { bg='transparent'; fg='var(--muted)'; barBg='var(--surface-2)'; label=cd.pct>0?cd.pct+'%':'—'; }
+
+          var sub = '';
+          if (cd.kind==='active')  sub='<div style="font-size:9px;color:var(--accent);margin-top:1px;">'+cd.inProgress+' en cours</div>';
+          if (cd.kind==='blocked') sub='<div style="font-size:9px;color:var(--danger);margin-top:1px;">'+cd.blocked+' bloqué'+(cd.blocked>1?'s':'')+'</div>';
+          if (cd.kind==='done')    sub='<div style="font-size:9px;color:var(--success);margin-top:1px;">'+cd.done+'/'+cd.total+' ✓</div>';
+
+          tbody += '<td style="' + bl + ';padding:6px;background:' + bg + ';">' +
+            '<div style="text-align:center;">' +
+              '<div style="font-size:12px;font-weight:700;color:' + fg + ';">' + label + '</div>' +
+              sub +
+              (cd.kind!=='pending'&&cd.pct>0 ?
+                '<div style="height:3px;background:var(--surface-2);border-radius:2px;margin-top:4px;overflow:hidden;">' +
+                  '<div style="height:100%;width:'+cd.pct+'%;background:'+barBg+';border-radius:2px;"></div>' +
+                '</div>' : '') +
+            '</div></td>';
+        }
+      });
+      tbody += '</tr>';
+    });
+
+    var legend =
+      '<div style="display:flex;align-items:center;gap:16px;padding:10px 14px;border-top:1px solid var(--border);font-size:11px;color:var(--muted);">' +
+        '<span style="display:flex;align-items:center;gap:5px;"><span style="width:12px;height:12px;background:rgba(16,185,129,0.2);border-radius:2px;display:inline-block;border:1px solid var(--success);"></span>Terminé</span>' +
+        '<span style="display:flex;align-items:center;gap:5px;"><span style="width:12px;height:12px;background:rgba(59,130,246,0.2);border-radius:2px;display:inline-block;border:1px solid var(--accent);"></span>En cours</span>' +
+        '<span style="display:flex;align-items:center;gap:5px;"><span style="width:12px;height:12px;background:rgba(239,68,68,0.2);border-radius:2px;display:inline-block;border:1px solid var(--danger);"></span>Bloqué</span>' +
+        '<span style="display:flex;align-items:center;gap:5px;"><span style="width:12px;height:12px;background:var(--surface-2);border-radius:2px;display:inline-block;"></span>Planifié</span>' +
+      '</div>';
+
+    var matrixCard =
+      '<div class="card" style="padding:0;overflow:hidden;">' +
+        '<div class="card-header" style="padding:12px 16px;">' +
+          '<div>' +
+            '<div class="card-title">Matrice de flux</div>' +
+            '<div class="card-subtitle">' + msnIds.length + ' MSN · ' + ecsSorted.length + ' EC · ' + groups.length + ' UAP</div>' +
+          '</div>' +
+        '</div>' +
+        '<div style="overflow-x:auto;">' +
+          '<table class="table" style="border-collapse:collapse;min-width:100%;">' +
+            '<thead>' + uapHeaderRow + ecHeaderRow + stRow + '</thead>' +
+            '<tbody>' + tbody + '</tbody>' +
+          '</table>' +
+        '</div>' +
+        legend +
+      '</div>';
+
+    contentEl.innerHTML = svgSections + matrixCard;
+  }
+
+  // ── Tri topologique des ECs par dépendances inter-EC ─────────
+  function _sortEcsByFlow(ecs, allSt, allDeps) {
+    // Construit ec_id → [ec_ids précédents] depuis les dépendances inter-EC
+    var ecPrecs = {};
+    ecs.forEach(function(ec){ ecPrecs[String(ec.id)] = []; });
+    allDeps.forEach(function(dep) {
+      var from = allSt.find(function(s){ return String(s.id) === String(dep.station_precedente_id); });
+      var to   = allSt.find(function(s){ return String(s.id) === String(dep.station_id); });
+      if (!from || !to || String(from.ec_id) === String(to.ec_id)) return;
+      var fromEc = ecs.find(function(e){ return String(e.id) === String(from.ec_id); });
+      var toEc   = ecs.find(function(e){ return String(e.id) === String(to.ec_id); });
+      if (!fromEc || !toEc) return;
+      var key = String(to.ec_id);
+      if (ecPrecs[key] && ecPrecs[key].indexOf(String(from.ec_id)) === -1)
+        ecPrecs[key].push(String(from.ec_id));
+    });
+    // Kahn topological sort
+    var inDeg = {};
+    ecs.forEach(function(ec){ inDeg[String(ec.id)] = (ecPrecs[String(ec.id)] || []).length; });
+    var queue = ecs.filter(function(ec){ return inDeg[String(ec.id)] === 0; })
+                   .sort(function(a,b){ return (parseInt(a.ordre)||0)-(parseInt(b.ordre)||0); });
+    var result = [];
+    while (queue.length) {
+      var cur = queue.shift();
+      result.push(cur);
+      ecs.forEach(function(ec) {
+        var precs = ecPrecs[String(ec.id)] || [];
+        var idx = precs.indexOf(String(cur.id));
+        if (idx === -1) return;
+        inDeg[String(ec.id)]--;
+        if (inDeg[String(ec.id)] === 0) queue.push(ec);
+      });
+    }
+    // Fallback si cycle ou ECs sans dépendances
+    ecs.forEach(function(ec) {
+      if (!result.find(function(e){ return String(e.id) === String(ec.id); })) result.push(ec);
+    });
+    return result;
+  }
+
+  // ── Helpers charge ───────────────────────────────────────────
+  function _svgNormMois(d) {
+    if (!d) return null;
+    var dt = (d instanceof Date) ? d : new Date(d);
+    if (isNaN(dt.getTime())) return null;
+    var m = dt.getMonth() + 1;
+    return dt.getFullYear() + '-' + (m < 10 ? '0' : '') + m;
+  }
+  function _svgJoursOuvres(year, month) {
+    var c = 0, last = new Date(year, month + 1, 0).getDate();
+    for (var d = 1; d <= last; d++) { var dow = new Date(year, month, d).getDay(); if (dow && dow < 6) c++; }
+    return c;
+  }
+  function _svgChargeRatio(ecId, stIds) {
+    var now = new Date();
+    var mois = _svgNormMois(now);
+    var etpRow = _etpData.find(function(r) {
+      return String(r.ec_id) === String(ecId) && _svgNormMois(r.mois) === mois;
+    });
+    var etp = etpRow ? (parseFloat(etpRow.etp) || 0) : 0;
+    if (etp <= 0) return null;
+    var capH = etp * _svgJoursOuvres(now.getFullYear(), now.getMonth()) * 7;
+    var chargeH = 0;
+    _planning.forEach(function(l) {
+      if (stIds.indexOf(String(l.station_id)) === -1) return;
+      if (l.statut !== 'en_cours' && l.statut !== 'planifié') return;
+      if (_svgNormMois(l.date_debut_prev) !== mois) return;
+      var st = _etpData.__stMap && _etpData.__stMap[String(l.station_id)];
+      // cherche dans App.state.stations
+      var s = (App.state.stations || []).find(function(s){ return String(s.id) === String(l.station_id); });
+      if (s) chargeH += parseFloat(s.temps_cycle_h) || 0;
+    });
+    return { chargeH: Math.round(chargeH), capH: Math.round(capH), ratio: capH > 0 ? chargeH / capH : null };
+  }
+
+  // ── SVG : diagramme de flux entre ECs (boustrophedon) ────────
+  function _renderEcFlowSvg(ecsSorted, allSt, allDeps, uap) {
+    var MAX_COLS = 4;
+    var BW = 172, BH = 162, GAP = 68, PAD = 24, ROW_GAP = 64;
+    var COLS = Math.min(ecsSorted.length, MAX_COLS);
+    var ROWS = Math.ceil(ecsSorted.length / COLS);
+    var totalW = PAD + COLS * (BW + GAP) - GAP + PAD;
+    var totalH = PAD + ROWS * (BH + ROW_GAP) - ROW_GAP + PAD + 8;
+
+    // Boustrophedon : rangée paire → gauche→droite, rangée impaire → droite→gauche
+    function pos(i) {
+      var row = Math.floor(i / COLS);
+      var col = row % 2 === 0 ? (i % COLS) : (COLS - 1 - (i % COLS));
+      return { x: PAD + col * (BW + GAP), y: PAD + row * (BH + ROW_GAP), col: col, row: row };
+    }
+
+    // ── Données par EC ────────────────────────────────────────
+    var ecData = ecsSorted.map(function(ec) {
+      var stIds = allSt.filter(function(s){ return String(s.ec_id) === String(ec.id); }).map(function(s){ return String(s.id); });
+      var totalCycle = allSt.filter(function(s){ return String(s.ec_id) === String(ec.id); })
+                            .reduce(function(sum, s){ return sum + (parseFloat(s.temps_cycle_h) || 0); }, 0);
+      var msnStatus = {}, done = 0, total = 0;
+      _planning.forEach(function(l) {
+        if (stIds.indexOf(String(l.station_id)) === -1) return;
+        total++;
+        if (l.statut === 'terminé') done++;
+        else if (l.statut === 'bloqué' || l.statut === 'en_cours') {
+          if (!msnStatus[l.msn_id] || l.statut === 'bloqué') msnStatus[l.msn_id] = l.statut;
+        }
+      });
+      var msnKeys = Object.keys(msnStatus);
+      return {
+        ec: ec, stIds: stIds, msnStatus: msnStatus, msnKeys: msnKeys,
+        hasBlocked: msnKeys.some(function(k){ return msnStatus[k] === 'bloqué'; }),
+        globalPct: total > 0 ? Math.round(done / total * 100) : 0,
+        nbStations: stIds.length, totalCycleH: Math.round(totalCycle),
+        charge: _svgChargeRatio(String(ec.id), stIds)
+      };
+    });
+
+    // ── Connexions inter-EC ───────────────────────────────────
+    var ecIdxMap = {};
+    ecsSorted.forEach(function(ec, i){ ecIdxMap[String(ec.id)] = i; });
+    var arrows = [];
+    allDeps.forEach(function(dep) {
+      var from = allSt.find(function(s){ return String(s.id) === String(dep.station_precedente_id); });
+      var to   = allSt.find(function(s){ return String(s.id) === String(dep.station_id); });
+      if (!from || !to || String(from.ec_id) === String(to.ec_id)) return;
+      var fi = ecIdxMap[String(from.ec_id)], ti = ecIdxMap[String(to.ec_id)];
+      if (fi === undefined || ti === undefined) return;
+      if (!arrows.find(function(a){ return a.fi === fi && a.ti === ti; }))
+        arrows.push({ fi: fi, ti: ti });
+    });
+
+    // ── Construction SVG ──────────────────────────────────────
+    var svg = '<svg width="' + totalW + '" height="' + totalH + '" xmlns="http://www.w3.org/2000/svg" style="display:block;">';
+
+    // ── Flèches ───────────────────────────────────────────────
+    arrows.forEach(function(a) {
+      var fp = pos(a.fi), tp = pos(a.ti);
+      var col = ecsSorted[a.fi].couleur || '#64748b';
+
+      if (fp.row === tp.row) {
+        var isOdd = fp.row % 2 === 1;
+        var y = fp.y + BH / 2;
+        if (!isOdd) {
+          // Rangée paire : →
+          var x1 = fp.x + BW, x2 = tp.x;
+          svg += '<line x1="' + x1 + '" y1="' + y + '" x2="' + (x2-8) + '" y2="' + y + '" stroke="' + col + '" stroke-width="2.5" stroke-opacity="0.55"/>';
+          svg += '<polygon points="' + (x2-8) + ' ' + (y-4) + ',' + x2 + ' ' + y + ',' + (x2-8) + ' ' + (y+4) + '" fill="' + col + '" opacity="0.75"/>';
+        } else {
+          // Rangée impaire : ← (fp.x > tp.x puisque col décroît avec l'index)
+          var x1 = fp.x, x2 = tp.x + BW;
+          svg += '<line x1="' + x1 + '" y1="' + y + '" x2="' + (x2+8) + '" y2="' + y + '" stroke="' + col + '" stroke-width="2.5" stroke-opacity="0.55"/>';
+          svg += '<polygon points="' + (x2+8) + ' ' + (y-4) + ',' + x2 + ' ' + y + ',' + (x2+8) + ' ' + (y+4) + '" fill="' + col + '" opacity="0.75"/>';
+        }
+      } else if (tp.row > fp.row) {
+        // Descente ↓ : centre bas de la source → centre haut de la cible
+        var cx1 = fp.x + BW / 2, cy1 = fp.y + BH;
+        var cx2 = tp.x + BW / 2, cy2 = tp.y;
+        svg += '<path d="M' + cx1 + ' ' + cy1 + ' C' + cx1 + ' ' + (cy1 + ROW_GAP*0.45) + ',' + cx2 + ' ' + (cy2 - ROW_GAP*0.45) + ',' + cx2 + ' ' + (cy2-8) + '"' +
+               ' fill="none" stroke="' + col + '" stroke-width="2.5" stroke-opacity="0.55"/>';
+        svg += '<polygon points="' + (cx2-4) + ' ' + (cy2-8) + ',' + cx2 + ' ' + cy2 + ',' + (cx2+4) + ' ' + (cy2-8) + '" fill="' + col + '" opacity="0.75"/>';
+      }
+    });
+
+    // ── Boîtes EC ─────────────────────────────────────────────
+    ecData.forEach(function(d, i) {
+      var p = pos(i), x = p.x, y = p.y;
+      var col = d.ec.couleur || '#64748b';
+      var barW = BW - 24, bx = x + 12;
+
+      svg += '<rect x="' + x + '" y="' + y + '" width="' + BW + '" height="' + BH + '" rx="12" fill="#0f172a" stroke="' + col + '" stroke-width="1.8"/>';
+      svg += '<rect x="' + x + '" y="' + y + '" width="' + BW + '" height="6" rx="5" fill="' + col + '"/>';
+      svg += '<rect x="' + x + '" y="' + (y+3) + '" width="' + BW + '" height="3" fill="' + col + '"/>';
+
+      var dotCol = d.hasBlocked ? '#ef4444' : d.msnKeys.length > 0 ? col : '#334155';
+      var dotOp  = d.hasBlocked ? '1' : d.msnKeys.length > 0 ? '0.9' : '0.4';
+      svg += '<circle cx="' + (x+BW-13) + '" cy="' + (y+19) + '" r="5" fill="' + dotCol + '" opacity="' + dotOp + '"/>';
+
+      svg += '<text x="' + (x+12) + '" y="' + (y+27) + '" font-size="13" font-weight="700" fill="' + col + '" font-family="DM Sans,sans-serif">' + esc(d.ec.nom) + '</text>';
+      svg += '<text x="' + (x+12) + '" y="' + (y+41) + '" font-size="9" fill="#94a3b8" font-family="DM Sans,sans-serif">' + d.nbStations + ' stations · ' + d.totalCycleH + 'h cycle</text>';
+
+      // Avancement
+      var aPct = d.globalPct;
+      var aCol = aPct === 100 ? '#10b981' : d.hasBlocked ? '#ef4444' : '#3b82f6';
+      svg += '<text x="' + bx + '" y="' + (y+53) + '" font-size="9" fill="#94a3b8" font-family="DM Sans,sans-serif">Avancement</text>';
+      svg += '<text x="' + (bx+barW) + '" y="' + (y+53) + '" text-anchor="end" font-size="9" font-weight="700" fill="' + aCol + '" font-family="DM Sans,sans-serif">' + aPct + '%</text>';
+      svg += '<rect x="' + bx + '" y="' + (y+57) + '" width="' + barW + '" height="5" rx="2.5" fill="#1e293b"/>';
+      if (aPct > 0) svg += '<rect x="' + bx + '" y="' + (y+57) + '" width="' + Math.round(barW*aPct/100) + '" height="5" rx="2.5" fill="' + aCol + '"/>';
+
+      // Taux de charge
+      var ch = d.charge, chY = y + 75;
+      if (ch && ch.ratio !== null) {
+        var cRatio = ch.ratio;
+        var cBarW  = Math.min(Math.round(barW * Math.min(cRatio, 1)), barW);
+        var cOverW = cRatio > 1 ? Math.min(Math.round(barW * (cRatio-1) * 0.5), Math.round(barW * 0.4)) : 0;
+        var cCol   = cRatio > 1 ? '#ef4444' : cRatio >= 0.8 ? '#f59e0b' : '#10b981';
+        svg += '<text x="' + bx + '" y="' + (chY+1) + '" font-size="9" fill="#94a3b8" font-family="DM Sans,sans-serif">Charge ETP</text>';
+        svg += '<text x="' + (bx+barW) + '" y="' + (chY+1) + '" text-anchor="end" font-size="9" font-weight="700" fill="' + cCol + '" font-family="DM Sans,sans-serif">' + Math.round(cRatio*100) + '%</text>';
+        svg += '<rect x="' + bx + '" y="' + (chY+5) + '" width="' + barW + '" height="5" rx="2.5" fill="#1e293b"/>';
+        if (cBarW > 0) svg += '<rect x="' + bx + '" y="' + (chY+5) + '" width="' + cBarW + '" height="5" rx="2.5" fill="' + cCol + '"/>';
+        if (cOverW > 0) svg += '<rect x="' + (bx+cBarW-1) + '" y="' + (chY+3) + '" width="' + (cOverW+1) + '" height="9" rx="2" fill="' + cCol + '" opacity="0.25"/>';
+        svg += '<text x="' + bx + '" y="' + (chY+20) + '" font-size="8" fill="#94a3b8" font-family="DM Sans,sans-serif">' + ch.chargeH + 'h charge · ' + ch.capH + 'h dispo</text>';
+      } else {
+        svg += '<text x="' + bx + '" y="' + (chY+1) + '" font-size="9" fill="#64748b" font-family="DM Sans,sans-serif">Charge ETP · pas de données</text>';
+        svg += '<rect x="' + bx + '" y="' + (chY+5) + '" width="' + barW + '" height="5" rx="2.5" fill="#1e293b"/>';
+      }
+
+      // Statut
+      var statusY = y + 104;
+      if (d.hasBlocked) {
+        svg += '<text x="' + (x+BW/2) + '" y="' + statusY + '" text-anchor="middle" font-size="9" font-weight="700" fill="#ef4444" font-family="DM Sans,sans-serif">⚠ Bloqué</text>';
+      } else if (d.globalPct === 100) {
+        svg += '<text x="' + (x+BW/2) + '" y="' + statusY + '" text-anchor="middle" font-size="9" font-weight="700" fill="#10b981" font-family="DM Sans,sans-serif">✓ Terminé</text>';
+      } else if (d.msnKeys.length === 0) {
+        svg += '<text x="' + (x+BW/2) + '" y="' + statusY + '" text-anchor="middle" font-size="9" fill="#64748b" font-family="DM Sans,sans-serif">En attente</text>';
+      }
+
+      // Chips MSN actifs
+      var chipW = 34, chipH = 15, chipGap = 4, maxPerRow = 4;
+      var chips = d.msnKeys.slice(0, maxPerRow * 2);
+      var row1  = chips.slice(0, maxPerRow), row2 = chips.slice(maxPerRow);
+      function drawChips(arr, rowY) {
+        var tw = arr.length * chipW + (arr.length-1) * chipGap;
+        var cx0 = x + (BW - tw) / 2;
+        arr.forEach(function(msnId, ci) {
+          var cx = cx0 + ci * (chipW + chipGap);
+          var chipCol = d.msnStatus[msnId] === 'bloqué' ? '#ef4444' : col;
+          svg += '<rect x="' + cx + '" y="' + rowY + '" width="' + chipW + '" height="' + chipH + '" rx="4" fill="' + chipCol + '" opacity="0.85"/>';
+          svg += '<text x="' + (cx+chipW/2) + '" y="' + (rowY+11) + '" text-anchor="middle" font-size="8" font-weight="700" fill="white" font-family="DM Sans,sans-serif">' + esc(String(msnId).replace('MSN ','')) + '</text>';
+        });
+      }
+      if (row1.length) drawChips(row1, y + BH - 36);
+      if (row2.length) drawChips(row2, y + BH - 18);
+      else if (d.msnKeys.length > maxPerRow) {
+        svg += '<text x="' + (x+BW-10) + '" y="' + (y+BH-6) + '" text-anchor="end" font-size="8" fill="#64748b" font-family="DM Sans,sans-serif">+' + (d.msnKeys.length-maxPerRow) + '</text>';
+      }
+    });
+
+    svg += '</svg>';
+
+    var uapCol   = (uap && uap.couleur) ? uap.couleur : '#64748b';
+    var uapTitle = uap ? esc(uap.nom) : 'Flux de production';
+    return (
+      '<div class="card" style="padding:0;">' +
+        '<div class="card-header" style="padding:12px 16px;border-left:3px solid ' + uapCol + ';">' +
+          '<div>' +
+            '<div class="card-title">' + uapTitle + '</div>' +
+            '<div class="card-subtitle">' + ecsSorted.length + ' EC' + (ROWS > 1 ? ' · ' + ROWS + ' rangées' : '') + ' · avancement et charge ETP</div>' +
+          '</div>' +
+        '</div>' +
+        '<div style="overflow-x:auto;padding:4px 8px 12px;">' + svg + '</div>' +
+      '</div>'
+    );
+  }
+
+  // ── Flux visuel ── tous les ECs empilés verticalement ────────
+  function renderFluxVisuel(contentEl, container, canEdit) {
+    var allEcs = App.state.ecs || [];
+    if (!allEcs.length) {
+      contentEl.innerHTML = '<div class="card">' + UI.emptyState('Aucun EC configuré.') + '</div>';
+      return;
+    }
+
+    var ecs = _getFilteredEcs();
+    if (!ecs.length) ecs = allEcs;
+
+    // Hint mode connexion
+    var hint = '';
+    if (_linkMode && canEdit) {
+      hint = '<div style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);border-radius:8px;padding:10px 16px;margin-bottom:16px;font-size:12px;color:#f59e0b;display:flex;align-items:center;gap:8px;">' +
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>' +
+        (_linkSource
+          ? '<strong>' + esc(_linkSource) + '</strong>&nbsp;sélectionnée — cliquez sur la station <strong>suivante</strong>'
+          : 'Mode connexion — cliquez sur une station <strong>source</strong>') +
+        '</div>';
+    }
+
+    contentEl.innerHTML = hint + '<div id="flux-all-ecs"></div>';
+    var allEcsEl = contentEl.querySelector('#flux-all-ecs');
+
+    ecs.forEach(function(ec) {
+      _activeEcId = ec.id;
+
+      var section = document.createElement('div');
+      section.style.marginBottom = '20px';
+
+      // En-tête EC
+      var header = document.createElement('div');
+      header.style.cssText = 'display:flex;align-items:center;gap:8px;padding:0 0 8px;border-left:3px solid ' + (ec.couleur||'#64748b') + ';padding-left:10px;margin-bottom:4px;';
+      header.innerHTML =
+        '<span style="width:10px;height:10px;border-radius:50%;background:' + esc(ec.couleur||'#94a3b8') + ';flex-shrink:0;"></span>' +
+        '<span style="font-size:14px;font-weight:700;color:' + esc(ec.couleur||'var(--text)') + ';">' + esc(ec.nom) + '</span>';
+      section.appendChild(header);
+
+      var diagContainer = document.createElement('div');
+      section.appendChild(diagContainer);
+      allEcsEl.appendChild(section);
+
+      renderFluxDiagram(diagContainer, canEdit, contentEl, container);
+    });
+  }
+
+  // ── Auto-layout topologique (positions initiales seulement) ─
+  function _autoLayout(stations, deps) {
+    var depth = {};
+    stations.forEach(function(s){ depth[s.id] = 0; });
+    for (var it = 0; it < stations.length; it++) {
+      stations.forEach(function(s) {
+        var precs = deps.filter(function(d){ return String(d.station_id)===String(s.id) && depth[d.station_precedente_id]!==undefined; });
+        if (precs.length) {
+          var mx = precs.reduce(function(m,d){ return Math.max(m, depth[d.station_precedente_id]); }, 0);
+          depth[s.id] = Math.max(depth[s.id], mx + 1);
+        }
+      });
+    }
+    var cols = {};
+    stations.forEach(function(s){ var d=depth[s.id]||0; if(!cols[d]) cols[d]=[]; cols[d].push(s); });
+    var colKeys = Object.keys(cols).map(Number).sort(function(a,b){return a-b;});
+    var COL_GAP=80, ROW_GAP=24, PAD=32;
+    var maxRows = colKeys.reduce(function(m,k){ return Math.max(m,cols[k].length); },0);
+    var totalH  = maxRows*(BOX_H+ROW_GAP)-ROW_GAP+PAD*2;
+    colKeys.forEach(function(col,ci){
+      var colSt=cols[col], colH=colSt.length*(BOX_H+ROW_GAP)-ROW_GAP;
+      var startY = PAD + (totalH-PAD*2-colH)/2;
+      colSt.forEach(function(s,ri){
+        if (!_svgPositions[s.id]) _svgPositions[s.id] = { x: PAD+ci*(BOX_W+COL_GAP), y: startY+ri*(BOX_H+ROW_GAP) };
+      });
+    });
+  }
+
+  function _arrowId(from, to) {
+    return 'earr_'+String(from).replace(/[^a-z0-9]/gi,'_')+'__'+String(to).replace(/[^a-z0-9]/gi,'_');
+  }
+
+  function _updateArrows(svgEl, deps) {
+    deps.forEach(function(dep){
+      var from=_svgPositions[dep.station_precedente_id], to=_svgPositions[dep.station_id];
+      if (!from||!to) return;
+      var path=svgEl.getElementById(_arrowId(dep.station_precedente_id,dep.station_id));
+      if (!path) return;
+      var x1=from.x+BOX_W, y1=from.y+BOX_H/2, x2=to.x, y2=to.y+BOX_H/2, cx=(x1+x2)/2;
+      path.setAttribute('d','M'+x1+' '+y1+' C '+cx+' '+y1+','+cx+' '+y2+','+x2+' '+y2);
+    });
+  }
+
+  // Calcule la taille SVG — ajustée au contenu + padding, drag libre à droite
+  function _calcSvgSize(stations) {
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    stations.forEach(function(s){
+      var pos = _svgPositions[s.id]; if (!pos) return;
+      if (pos.x             < minX) minX = pos.x;
+      if (pos.y             < minY) minY = pos.y;
+      if (pos.x + BOX_W > maxX) maxX = pos.x + BOX_W;
+      if (pos.y + BOX_H > maxY) maxY = pos.y + BOX_H;
+    });
+    if (!isFinite(minX)) { minX = 0; minY = 0; maxX = 400; maxY = 200; }
+    var PAD = 40;
+    var vbX = Math.max(0, minX - PAD);
+    var vbY = Math.max(0, minY - PAD);
+    var w   = maxX + PAD + 350;            // espace drag à droite
+    var h   = maxY - vbY + PAD;            // hauteur ajustée au contenu
+    return { w: w, h: h, vbX: vbX, vbY: vbY };
+  }
+
+  function _startDrag(sid, e, svgEl, deps, diagContainer, canEdit, stations, ec, container) {
+    if (!_svgPositions[sid]) return;
+    var pt=svgEl.createSVGPoint();
+    var ctm=svgEl.getScreenCTM();
+    if (!ctm) return;
+    function getPos(ev){ pt.x=ev.clientX; pt.y=ev.clientY; return pt.matrixTransform(ctm.inverse()); }
+    var p0=getPos(e), ox=_svgPositions[sid].x, oy=_svgPositions[sid].y, moved=false;
+    function onMove(ev){
+      var ctmNow=svgEl.getScreenCTM(); if (!ctmNow) return;
+      pt.x=ev.clientX; pt.y=ev.clientY;
+      var p=pt.matrixTransform(ctmNow.inverse());
+      var nx=Math.max(0,ox+p.x-p0.x), ny=Math.max(0,oy+p.y-p0.y);
+      if (!moved&&(Math.abs(nx-ox)>4||Math.abs(ny-oy)>4)) moved=true;
+      if (!moved) return;
+      _svgPositions[sid]={x:nx,y:ny};
+      var g=svgEl.querySelector('[data-sid="'+sid.replace(/"/g,'\\"')+'"]');
+      if (g) g.setAttribute('transform','translate('+nx+','+ny+')');
+      _updateArrows(svgEl,deps);
+      // Expansion : agrandit le canvas SVG + le wrapper si on approche du bord droit
+      var curW=parseInt(svgEl.getAttribute('width'))||2000;
+      var curH=parseInt(svgEl.getAttribute('height'))||500;
+      if (nx+BOX_W+300>curW) {
+        var newW=nx+BOX_W+2000;
+        svgEl.setAttribute('width',newW);
+      }
+      if (ny+BOX_H+100>curH) {
+        var newH=ny+BOX_H+300;
+        svgEl.setAttribute('height',newH);
+        var vb=svgEl.getAttribute('viewBox'); if (vb) { var vbP=vb.split(' '); vbP[3]=newH; svgEl.setAttribute('viewBox',vbP.join(' ')); }
+        var wrap=svgEl.parentElement;
+        if (wrap) wrap.style.height=Math.min(newH+20,700)+'px';
+      }
+    }
+    function onUp(){
+      window.removeEventListener('mousemove',onMove);
+      window.removeEventListener('mouseup',onUp);
+      if (moved) {
+        var pos=_svgPositions[sid];
+        App.call('saveStationPosition',{id:sid,pos_x:Math.round(pos.x),pos_y:Math.round(pos.y)},function(){});
+      } else {
+        showStationDetail(sid,diagContainer,canEdit,stations,ec,container);
+      }
+    }
+    window.addEventListener('mousemove',onMove);
+    window.addEventListener('mouseup',onUp);
+  }
+
+  function buildMsnChipsLocal(msnLines) {
+    var chipW=34,chipH=15,list=msnLines.slice(0,3);
+    var tot=list.length*chipW+(list.length-1)*3, sx=(BOX_W-tot)/2, y=66;
+    return list.map(function(l,i){
+      var c=l.statut==='bloqué'?'#ef4444':'#3b82f6', x=sx+i*(chipW+3);
+      return '<rect x="'+x+'" y="'+y+'" width="'+chipW+'" height="'+chipH+'" rx="4" fill="'+c+'" opacity="0.88"/>'+
+        '<text x="'+(x+chipW/2)+'" y="'+(y+11)+'" text-anchor="middle" font-size="9" fill="white" font-weight="700" font-family="DM Sans,sans-serif">'+esc(String(l.msn_id).replace('MSN ',''))+'</text>';
+    }).join('');
+  }
+
+  // ── Diagramme SVG libre (canvas dynamique, drag libre) ──
+  function renderFluxDiagram(diagContainer, canEdit, contentEl, container) {
+    if (!diagContainer) return;
+    var stations=(App.state.stations||[]).filter(function(s){ return String(s.ec_id)===String(_activeEcId); });
+    var ec=(App.state.ecs||[]).find(function(e){ return String(e.id)===String(_activeEcId); });
+    // Ne garder QUE les dépendances dont les deux stations appartiennent à l'EC actif
+    var stIds={};
+    stations.forEach(function(s){ stIds[String(s.id)]=true; });
+    var deps=(App.state.dependances||[]).filter(function(d){
+      return stIds[String(d.station_id)] && stIds[String(d.station_precedente_id)];
+    });
+
+    if (!stations.length) {
+      diagContainer.innerHTML='<div class="card">'+UI.emptyState('Aucune station pour cet EC.')+'</div>';
+      return;
+    }
+
+    var ecCol=(ec&&ec.couleur)?ec.couleur:'#0ea5e9';
+    _autoLayout(stations,deps);
+
+    // Flèches (sous les boîtes, avec id pour mise à jour dynamique)
+    var svgArrows='';
+    deps.forEach(function(dep){
+      var from=_svgPositions[dep.station_precedente_id], to=_svgPositions[dep.station_id];
+      if (!from||!to) return;
+      var x1=from.x+BOX_W,y1=from.y+BOX_H/2,x2=to.x,y2=to.y+BOX_H/2,cx=(x1+x2)/2;
+      svgArrows+='<path id="'+_arrowId(dep.station_precedente_id,dep.station_id)+'" d="M'+x1+' '+y1+' C '+cx+' '+y1+','+cx+' '+y2+','+x2+' '+y2+'" fill="none" stroke="'+ecCol+'" stroke-width="1.5" stroke-opacity="0.5" marker-end="url(#arr)"/>';
+    });
+
+    // Boîtes avec <g transform> pour le drag libre
+    var svgBoxes='';
+    stations.forEach(function(s){
+      var pos=_svgPositions[s.id]; if (!pos) return;
+      var actif=s.actif===true||s.actif==='TRUE'||s.actif==='1'||s.actif===1;
+      var bCol=s.couleur||ecCol, isSrc=_linkMode&&_linkSource===s.id;
+      var hl=isSrc?'stroke="'+bCol+'" stroke-width="3"':'stroke="'+bCol+'" stroke-width="2"';
+      var msnIci=getMSNAtStation(s.id);
+      svgBoxes+=
+        '<g class="flux-box" data-sid="'+esc(s.id)+'" transform="translate('+pos.x+','+pos.y+')" style="cursor:'+(canEdit&&!_linkMode?'grab':'pointer')+';">'+
+          '<rect x="0" y="0" width="'+BOX_W+'" height="'+BOX_H+'" rx="10" fill="var(--surface)" '+hl+(actif?'':' opacity="0.5"')+(isSrc?' filter="url(#glow)"':'')+'/>' +
+          '<rect x="0" y="0" width="'+BOX_W+'" height="5" rx="4" fill="'+bCol+'"/>'+
+          '<text x="'+(BOX_W/2)+'" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text)" font-family="DM Sans,sans-serif">'+esc(s.id)+'</text>'+
+          '<text x="'+(BOX_W/2)+'" y="38" text-anchor="middle" font-size="10" fill="var(--muted)" font-family="DM Sans,sans-serif">Cycle '+esc(s.temps_cycle_h||'—')+'h · '+calcDuree(s)+'</text>'+
+          (function(){
+            var cap   = calcCapaciteMax(s);
+            var ecId  = String(s.ec_id);
+            var ecEtp = getEcEtpCurrentMonth(ecId);
+            var stEC  = (App.state.stations||[]).filter(function(x){ return String(x.ec_id)===ecId; });
+            var bsn   = calcBesoinPersonnes(s, stEC, ecEtp);
+            var bsnVal = bsn ? (bsn.goulot ? bsn.effectif+'!' : bsn.effectif) : null;
+            var label = modeRaw(s.mode_fonctionnement)+' · Cap:'+cap.simult+(bsnVal!==null?' Bsn:'+bsnVal:'');
+            return '<text x="'+(BOX_W/2)+'" y="52" text-anchor="middle" font-size="9" fill="var(--muted)" font-family="DM Sans,sans-serif">'+esc(label)+'</text>';
+          })()+
+          (msnIci.length?buildMsnChipsLocal(msnIci):'')+
+          (!actif?'<text x="'+(BOX_W/2)+'" y="'+(BOX_H-6)+'" text-anchor="middle" font-size="9" fill="#94a3b8" font-family="DM Sans,sans-serif">Inactif</text>':'')+
+        '</g>';
+    });
+
+    // Boutons "+" mode connexion
+    var svgLinkHints='';
+    if (_linkMode&&canEdit&&!_linkSource) {
+      stations.forEach(function(s){
+        var pos=_svgPositions[s.id]; if (!pos) return;
+        svgLinkHints+=
+          '<circle cx="'+(pos.x+BOX_W+10)+'" cy="'+(pos.y+BOX_H/2)+'" r="8" fill="'+ecCol+'" opacity="0.7" style="cursor:pointer;" data-link-from="'+esc(s.id)+'"/>'+
+          '<text x="'+(pos.x+BOX_W+10)+'" y="'+(pos.y+BOX_H/2+4)+'" text-anchor="middle" font-size="12" fill="white" font-weight="bold" style="pointer-events:none;">+</text>';
+      });
+    }
+
+    var dim=_calcSvgSize(stations);
+    var wrapH=Math.min(dim.h+20,700);
+    var svgStr=
+      '<svg id="flux-svg" width="'+dim.w+'" height="'+dim.h+'" viewBox="'+dim.vbX+' '+dim.vbY+' '+dim.w+' '+dim.h+'" overflow="visible" xmlns="http://www.w3.org/2000/svg" style="display:block;max-width:none;flex-shrink:0;">'+
+        '<defs>'+
+          '<marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="'+ecCol+'" opacity="0.7"/></marker>'+
+          '<filter id="glow"><feGaussianBlur stdDeviation="3" result="coloredBlur"/><feMerge><feMergeNode in="coloredBlur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'+
+        '</defs>'+
+        svgArrows+svgBoxes+svgLinkHints+
+      '</svg>';
+
+    diagContainer.innerHTML=
+      '<div class="card">'+
+        '<div class="card-header">'+
+          '<span class="card-title">Flux — '+esc((ec&&ec.nom)||_activeEcId)+'</span>'+
+          '<span class="badge badge-muted">'+stations.length+' station'+(stations.length>1?'s':'')+'</span>'+
+          (_linkMode&&canEdit?'<span class="badge badge-warning" style="margin-left:8px;">Mode connexion</span>':'')+
+          (canEdit&&!_linkMode?'<span style="font-size:10px;color:var(--muted);margin-left:12px;">Glissez pour repositionner</span>':'')+(canEdit?'<button class="btn btn-ghost btn-sm" id="flux-reset-layout" style="margin-left:auto;font-size:10px;">↺ Reset layout</button>':'')+
+        '</div>'+
+        '<div id="flux-svg-wrap" style="overflow:auto;width:100%;height:'+wrapH+'px;box-sizing:border-box;">'+svgStr+'</div>'+
+      '</div>';
+
+    var svgEl=diagContainer.querySelector('svg');
+    if (!svgEl) return;
+
+    // Bouton reset layout : efface les positions sauvegardées pour cet EC
+    var resetBtn=diagContainer.querySelector('#flux-reset-layout');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function(){
+        stations.forEach(function(s){ delete _svgPositions[s.id]; });
+        App.call('resetStationPositions', { ec_id: _activeEcId }, function(){
+          renderFluxDiagram(diagContainer, canEdit, contentEl, container);
+        }, function(){
+          // Même sans réponse serveur, re-render avec auto-layout
+          renderFluxDiagram(diagContainer, canEdit, contentEl, container);
+        });
+      });
+    }
+
+    // Drag pour repositionner (mode normal édition seulement)
+    if (canEdit&&!_linkMode) {
+      svgEl.addEventListener('mousedown',function(e){
+        var box=e.target.closest('.flux-box');
+        if (!box) return;
+        e.preventDefault();
+        _startDrag(box.getAttribute('data-sid'),e,svgEl,deps,diagContainer,canEdit,stations,ec,container);
+      });
+    }
+
+    // Clics : mode connexion + détail (lecteur seul)
+    svgEl.addEventListener('click',function(e){
+      var plusBtn=e.target.closest('[data-link-from]');
+      if (plusBtn) {
+        _linkSource=plusBtn.getAttribute('data-link-from');
+        renderActionsFlux(document.getElementById('st-page-actions'),canEdit,container);
+        renderFluxVisuel(document.getElementById('st-tab-content'),container,canEdit);
+        return;
+      }
+      var box=e.target.closest('.flux-box');
+      if (!box) return;
+      var sid=box.getAttribute('data-sid');
+      if (_linkMode&&canEdit) {
+        if (!_linkSource) {
+          _linkSource=sid;
+          renderActionsFlux(document.getElementById('st-page-actions'),canEdit,container);
+          renderFluxDiagram(diagContainer,canEdit,contentEl,container);
+        } else {
+          if (_linkSource===sid) { App.toast('Sélectionnez une station différente.','error'); return; }
+          var already=(App.state.dependances||[]).find(function(d){ return String(d.station_id)===String(sid)&&String(d.station_precedente_id)===String(_linkSource); });
+          if (already) { App.toast('Ce lien existe déjà.','error'); _linkSource=null; renderFluxDiagram(diagContainer,canEdit,contentEl,container); return; }
+          var src=_linkSource; _linkSource=null;
+          App.call('saveDependance',{station_id:sid,station_precedente_id:src},function(){
+            App.state.dependances=(App.state.dependances||[]).concat([{station_id:sid,station_precedente_id:src}]);
+            App.toast('Lien créé : '+src+' → '+sid,'success');
+            renderFluxDiagram(diagContainer,canEdit,contentEl,container);
+          });
+        }
+        return;
+      }
+      showStationDetail(sid,diagContainer,canEdit,stations,ec,container);
+    });
+  }
+
+  function showStationDetail(sid, diagContainer, canEdit, stations, ec, container) {
+    var st = stations.find(function(s){ return String(s.id)===String(sid); });
+    if (!st) return;
+
+    var prec   = getPrecedentes(sid);
+    var suiv   = getSuivantes(sid);
+    var msnIci = getMSNAtStation(sid);
+
+    // Capacité
+    var cap    = calcCapaciteMax(st);
+    var ecId   = String(st.ec_id);
+    var ecEtp  = getEcEtpCurrentMonth(ecId);
+    var stEC   = (App.state.stations||[]).filter(function(x){ return String(x.ec_id)===ecId; });
+    var besoin = calcBesoinPersonnes(st, stEC, ecEtp);
+
+    var activeCount = getMSNAtStation(sid).length;
+
+    var capColor  = cap.simult > 0 ? 'var(--text)' : 'var(--muted)';
+    var bsnColor  = besoin === null ? 'var(--muted)' :
+                    (besoin.goulot ? 'var(--danger)' :
+                    (besoin.effectif > cap.simult * 0.8 ? 'var(--warning)' : 'var(--success)'));
+
+    var bodyHtml =
+      // En-tête statut + badge
+      '<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;">' +
+        (st.actif===true||st.actif==='TRUE'||st.actif==='1'||st.actif===1
+          ? '<span class="badge badge-success">Actif</span>'
+          : '<span class="badge badge-muted">Inactif</span>') +
+        '<span class="badge badge-info">' + esc(modeLabel(st.mode_fonctionnement)) + '</span>' +
+        (activeCount > 0 ? '<span class="badge badge-warning">' + activeCount + ' MSN en cours</span>' : '') +
+      '</div>' +
+
+      // Grille infos de base
+      '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px;">' +
+        detailCell('EC',            (ec&&ec.nom)||st.ec_id) +
+        detailCell('Bâtis',         st.nb_batis||'—') +
+        detailCell('Pers. / bâti',  st.nb_pers_max_bati_quart||'—') +
+        detailCell('Temps cycle',   (st.temps_cycle_h||'—') + ' h') +
+        detailCell('Durée estimée', calcDuree(st)) +
+        detailCell('Org. travail',  modeRaw(st.mode_fonctionnement)) +
+      '</div>' +
+
+      // Bloc capacité
+      '<div style="background:var(--surface-2);border-radius:10px;padding:14px 16px;margin-bottom:16px;">' +
+        '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin-bottom:12px;">Capacité</div>' +
+        '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;">' +
+          '<div>' +
+            '<div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin-bottom:3px;">Max simult.</div>' +
+            '<div style="font-size:16px;font-weight:700;color:' + capColor + ';">' + cap.simult + '</div>' +
+            '<div style="font-size:10px;color:var(--muted);">pers. par quart</div>' +
+          '</div>' +
+          '<div>' +
+            '<div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin-bottom:3px;">Capacité/jour</div>' +
+            '<div style="font-size:16px;font-weight:700;">' + cap.hJour + '</div>' +
+            '<div style="font-size:10px;color:var(--muted);">h-personnes</div>' +
+          '</div>' +
+          '<div>' +
+            '<div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin-bottom:3px;">ETP EC</div>' +
+            '<div style="font-size:16px;font-weight:700;">' + (ecEtp > 0 ? ecEtp : '—') + '</div>' +
+            '<div style="font-size:10px;color:var(--muted);">ce mois</div>' +
+          '</div>' +
+          '<div>' +
+            '<div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin-bottom:3px;">Besoin</div>' +
+            '<div style="font-size:16px;font-weight:700;color:' + bsnColor + ';">' + (besoin !== null ? besoin.effectif : '—') + '</div>' +
+            '<div style="font-size:10px;color:var(--muted);">' + (besoin !== null && ecEtp > 0 ? 'pers. (ETP)' : 'N/A (pas d\'ETP)') + '</div>' +
+            (besoin && besoin.goulot ? '<div style="font-size:10px;color:var(--danger);font-weight:600;margin-top:2px;">⚠ Goulot (' + besoin.brut + ' requis)</div>' : '') +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      // Flux (précédentes / suivantes)
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">' +
+        '<div>' +
+          '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin-bottom:6px;">Précédentes</div>' +
+          (prec.length ? prec.map(function(p){ return '<span class="badge badge-muted" style="margin-right:4px;margin-bottom:3px;">'+esc(p)+'</span>'; }).join('') : '<span style="color:var(--muted);font-size:12px;">—</span>') +
+        '</div>' +
+        '<div>' +
+          '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin-bottom:6px;">Suivantes</div>' +
+          (suiv.length ? suiv.map(function(p){ return '<span class="badge badge-muted" style="margin-right:4px;margin-bottom:3px;">'+esc(p)+'</span>'; }).join('') : '<span style="color:var(--muted);font-size:12px;">—</span>') +
+        '</div>' +
+      '</div>' +
+
+      // MSN en cours
+      (msnIci.length
+        ? '<div>' +
+            '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin-bottom:8px;">MSN en cours à cette station</div>' +
+            '<div style="overflow-x:auto;">' +
+            '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+              '<thead><tr style="border-bottom:1px solid var(--border);">' +
+                '<th style="text-align:left;padding:5px 8px;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-weight:600;">MSN</th>' +
+                '<th style="text-align:left;padding:5px 8px;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-weight:600;">Statut</th>' +
+                '<th style="text-align:left;padding:5px 8px;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-weight:600;">Arrivée prév.</th>' +
+                '<th style="text-align:left;padding:5px 8px;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-weight:600;">Arrivée réelle</th>' +
+                '<th style="text-align:left;padding:5px 8px;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-weight:600;">Sortie prév.</th>' +
+                '<th style="text-align:left;padding:5px 8px;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-weight:600;">Sortie réelle</th>' +
+              '</tr></thead>' +
+              '<tbody>' +
+              msnIci.map(function(l){
+                var c    = l.statut==='bloqué' ? '#ef4444' : '#3b82f6';
+                var badge= '<span style="padding:2px 7px;border-radius:4px;font-size:10px;font-weight:600;background:'+c+'22;color:'+c+';">'+esc(l.statut)+'</span>';
+                return '<tr style="border-bottom:1px solid var(--border);">' +
+                  '<td style="padding:6px 8px;font-weight:700;">'+esc(l.msn_id)+'</td>' +
+                  '<td style="padding:6px 8px;">'+badge+'</td>' +
+                  '<td style="padding:6px 8px;">'+fmtD(l.date_debut_prev)+'</td>' +
+                  '<td style="padding:6px 8px;'+(l.date_debut_reelle?'':'color:var(--muted);font-style:italic;')+'">'+(l.date_debut_reelle?fmtD(l.date_debut_reelle):'non saisi')+'</td>' +
+                  '<td style="padding:6px 8px;">'+fmtD(l.date_fin_prev)+'</td>' +
+                  '<td style="padding:6px 8px;'+(l.date_fin_reelle?'':'color:var(--muted);font-style:italic;')+'">'+(l.date_fin_reelle?fmtD(l.date_fin_reelle):'en cours')+'</td>' +
+                '</tr>';
+              }).join('') +
+              '</tbody>' +
+            '</table></div>' +
+          '</div>'
+        : '<div style="font-size:12px;color:var(--muted);font-style:italic;">Aucun MSN actuellement en cours à cette station.</div>') +
+
+      // Supprimer des liens (si éditeur)
+      (canEdit && prec.length
+        ? '<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">' +
+            '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin-bottom:8px;">Supprimer un lien</div>' +
+            prec.map(function(p){
+              return '<button class="btn btn-ghost btn-sm" data-del-link="'+esc(p)+'" data-del-target="'+esc(sid)+'" style="color:var(--danger);margin-right:4px;margin-bottom:4px;">✕ '+esc(p)+' → '+esc(sid)+'</button>';
+            }).join('') +
+          '</div>'
+        : '');
+
+    var footerHtml =
+      (canEdit ? '<button class="btn btn-primary" id="flux-modal-edit-btn">Modifier</button>' : '') +
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Fermer</button>';
+
+    UI.showModal('Station ' + esc(st.id), bodyHtml, footerHtml, 'lg');
+
+    setTimeout(function() {
+      if (canEdit) {
+        var editBtn = document.getElementById('flux-modal-edit-btn');
+        if (editBtn) editBtn.addEventListener('click', function() {
+          UI.hideModal();
+          openStationModal(st, container);
+        });
+      }
+      var modalBody = document.getElementById('modal-body');
+      if (modalBody) {
+        modalBody.querySelectorAll('[data-del-link]').forEach(function(btn) {
+          btn.addEventListener('click', function() {
+            var src = btn.getAttribute('data-del-link');
+            var tgt = btn.getAttribute('data-del-target');
+            UI.confirm('Supprimer le lien ' + src + ' → ' + tgt + ' ?').then(function(confirmed) {
+              if (!confirmed) return;
+              App.call('deleteDependance', { station_id: tgt, station_precedente_id: src }, function() {
+                App.state.dependances = (App.state.dependances||[]).filter(function(d){
+                  return !(String(d.station_id)===String(tgt) && String(d.station_precedente_id)===String(src));
+                });
+                UI.hideModal();
+                App.toast('Lien supprimé.', 'success');
+                render(document.getElementById('page-content'));
+              });
+            });
+          });
+        });
+      }
+    }, 50);
+  }
+
+  function detailCell(label, val) {
+    return '<div style="background:var(--surface-2);border-radius:8px;padding:8px 10px;">' +
+      '<div style="font-size:10px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin-bottom:2px;">' + esc(label) + '</div>' +
+      '<div style="font-size:13px;font-weight:500;">' + esc(String(val)) + '</div>' +
+    '</div>';
+  }
+
+  // ── Modal station ────────────────────────────────────────
+  function openStationModal(station, container) {
+    var isEdit  = !!station;
+    var ecs     = App.state.ecs || [];
+
+    var ecOpts = ecs.map(function(ec) {
+      return '<option value="'+esc(ec.id)+'"'+(isEdit&&String(station.ec_id)===String(ec.id)?' selected':'')+'>'+esc(ec.nom)+'</option>';
+    }).join('');
+
+    var modeOpts = [['1','1 quart / jour (8h)'],['2','2 quarts / jour (2×8h)'],['3','3 quarts / jour (3×8h)']].map(function(m) {
+      var curMode = isEdit ? String(parseInt((station.mode_fonctionnement||'1').split('/')[0],10)||1) : '1';
+      return '<option value="'+m[0]+'"'+(curMode===m[0]?' selected':'')+'>'+m[1]+'</option>';
+    }).join('');
+
+    var actif = isEdit ? (station.actif===true||station.actif==='TRUE'||station.actif==='1'||station.actif===1) : true;
+
+    var body =
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label'+(isEdit?'':' required')+'">ID Station</label>' +
+          '<input type="text" id="st-id" value="'+(isEdit?esc(station.id):'')+'" '+(isEdit?'disabled':'')+' placeholder="ex: PA-500">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label required">EC</label>' +
+          '<select id="st-ec"><option value="">Sélectionner…</option>' + ecOpts + '</select>' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-row cols-3">' +
+        '<div class="form-group">' +
+          '<label class="form-label">Bâtis</label>' +
+          '<input type="number" id="st-batis" value="'+(isEdit?esc(station.nb_batis):'1')+'" min="1" step="1">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Organisation du travail</label>' +
+          '<select id="st-mode">' + modeOpts + '</select>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Pers. max / bâti / quart</label>' +
+          '<input type="number" id="st-pers" value="'+(isEdit?esc(station.nb_pers_max_bati_quart):'')+'" min="0" step="1">' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label">Temps effectif / quart (h)</label>' +
+          '<input type="number" id="st-teff" value="'+(isEdit?esc(station.temps_effectif_quart_h):'6.5')+'" min="0" step="0.5">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label required">Temps de cycle (h)</label>' +
+          '<input type="number" id="st-cycle" value="'+(isEdit?esc(station.temps_cycle_h):'')+'" min="0" step="0.5">' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">Jours de travail</label>' +
+        '<div id="st-jours-wrap" style="display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;">' +
+          (function() {
+            var jours = [['lun','Lun'],['mar','Mar'],['mer','Mer'],['jeu','Jeu'],['ven','Ven'],['sam','Sam'],['dim','Dim']];
+            var current = (isEdit && station.jours_travail)
+              ? String(station.jours_travail).split(',').map(function(d){ return d.trim(); })
+              : ['lun','mar','mer','jeu','ven'];
+            return jours.map(function(j) {
+              var checked = current.indexOf(j[0]) !== -1;
+              return '<label style="display:flex;align-items:center;gap:4px;padding:4px 10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:12px;">' +
+                '<input type="checkbox" data-jour="'+j[0]+'"'+(checked?' checked':'')+' style="margin:0;width:14px;height:14px;"> '+j[1]+'</label>';
+            }).join('');
+          })() +
+        '</div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label">Couleur</label>' +
+          '<input type="color" id="st-couleur" value="'+(isEdit&&station.couleur?esc(station.couleur):'#3b82f6')+'">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Actif</label>' +
+          '<div style="display:flex;align-items:center;gap:8px;padding-top:8px;">' +
+            '<input type="checkbox" id="st-actif"'+(actif?' checked':'')+' style="width:16px;height:16px;">' +
+            '<label for="st-actif" style="font-size:13px;color:var(--muted);">Station active</label>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">Stations précédentes</label>' +
+        '<div id="st-prec-list" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">' +
+          buildPrecedentesEditor(isEdit?station.id:null) +
+        '</div>' +
+        '<select id="st-prec-add" style="max-width:220px;">' +
+          '<option value="">+ Ajouter une précédente…</option>' +
+          (App.state.stations||[]).filter(function(s){ return !isEdit||String(s.id)!==String(station.id); }).map(function(s) {
+            return '<option value="'+esc(s.id)+'">'+esc(s.id)+'</option>';
+          }).join('') +
+        '</select>' +
+      '</div>';
+
+    UI.showModal(isEdit?'Modifier la station':'Ajouter une station', body,
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-save-st">' + (isEdit?'Enregistrer':'Créer') + '</button>'
+    );
+
+    setTimeout(function() {
+      var precAdd = document.getElementById('st-prec-add');
+      if (precAdd) precAdd.addEventListener('change', function() {
+        var val = this.value; if (!val) return; this.value='';
+        var list = document.getElementById('st-prec-list'); if (!list) return;
+        if (list.querySelector('[data-prec="'+val+'"]')) return;
+        var tag = document.createElement('span');
+        tag.setAttribute('data-prec', val);
+        tag.style.cssText='display:inline-flex;align-items:center;gap:4px;padding:2px 8px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;font-size:12px;';
+        tag.innerHTML=esc(val)+'<button type="button" style="background:none;border:none;cursor:pointer;color:var(--muted);font-size:14px;padding:0 0 0 4px;" onclick="this.parentElement.remove()">&times;</button>';
+        list.appendChild(tag);
+      });
+
+      var saveBtn = document.getElementById('btn-save-st');
+      if (saveBtn) saveBtn.addEventListener('click', function() {
+        var stId  = isEdit ? station.id : (document.getElementById('st-id').value||'').trim();
+        var ecId  = document.getElementById('st-ec').value;
+        var cycle = document.getElementById('st-cycle').value;
+        if (!isEdit && !stId) { App.toast('ID de station requis.','error'); return; }
+        if (!ecId)            { App.toast('Veuillez sélectionner un EC.','error'); return; }
+        if (!cycle)           { App.toast('Temps de cycle requis.','error'); return; }
+
+        var modeVal = document.getElementById('st-mode').value;
+        var joursCbs = document.querySelectorAll('#st-jours-wrap input[data-jour]:checked');
+        var joursSel = [];
+        joursCbs.forEach(function(cb){ joursSel.push(cb.getAttribute('data-jour')); });
+        var data = {
+          id: stId,
+          ec_id: ecId,
+          nb_batis: parseInt(document.getElementById('st-batis').value)||1,
+          mode_fonctionnement: modeVal + '/8',
+          nb_pers_max_bati_quart: parseInt(document.getElementById('st-pers').value)||0,
+          temps_effectif_quart_h: parseFloat(document.getElementById('st-teff').value)||6.5,
+          temps_cycle_h: parseFloat(cycle),
+          couleur: document.getElementById('st-couleur').value,
+          actif: document.getElementById('st-actif').checked,
+          jours_travail: joursSel.length ? joursSel.join(',') : 'lun,mar,mer,jeu,ven'
+        };
+
+        var precTags = document.querySelectorAll('#st-prec-list [data-prec]');
+        var newPrec  = [];
+        precTags.forEach(function(t){ newPrec.push(t.getAttribute('data-prec')); });
+
+        saveBtn.disabled=true;
+        App.call('saveStation', data, function(result) {
+          var savedId = result.id||stId;
+          var idx = (App.state.stations||[]).findIndex(function(s){ return String(s.id)===String(savedId); });
+          if (idx!==-1) App.state.stations[idx]=Object.assign({},App.state.stations[idx],data,{id:savedId});
+          else App.state.stations=(App.state.stations||[]).concat([Object.assign({},data,{id:savedId})]);
+
+          App.state.dependances=(App.state.dependances||[]).filter(function(d){ return String(d.station_id)!==String(savedId); });
+          newPrec.forEach(function(pid) {
+            App.state.dependances.push({station_id:savedId,station_precedente_id:pid});
+            App.call('saveDependance',{station_id:savedId,station_precedente_id:pid},function(){});
+          });
+
+          UI.hideModal();
+          App.toast(isEdit?'Station mise à jour.':'Station créée.','success');
+          render(document.getElementById('page-content'));
+        });
+      });
+    }, 50);
+  }
+
+  function buildPrecedentesEditor(stationId) {
+    if (!stationId) return '';
+    return getPrecedentes(stationId).map(function(p) {
+      return '<span data-prec="'+esc(p)+'" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;font-size:12px;">'+
+        esc(p)+'<button type="button" style="background:none;border:none;cursor:pointer;color:var(--muted);font-size:14px;padding:0 0 0 4px;" onclick="this.parentElement.remove()">&times;</button></span>';
+    }).join('');
+  }
+
+  // ── Modal ECs ────────────────────────────────────────────
+  function openECsModal(container) {
+    function buildBody() {
+      var ecs = App.state.ecs||[];
+      return '<div class="table-wrapper" style="margin-bottom:16px;"><table class="table"><thead><tr><th></th><th>Nom</th><th>Ordre</th><th></th></tr></thead><tbody>' +
+        (ecs.length
+          ? ecs.map(function(ec){
+              return '<tr>' +
+                '<td><span style="width:12px;height:12px;border-radius:50%;background:'+esc(ec.couleur||'#94a3b8')+';display:inline-block;"></span></td>' +
+                '<td>'+esc(ec.nom)+'</td><td>'+esc(ec.ordre||'')+'</td>' +
+                '<td><div class="table-actions">'+
+                  '<button class="btn btn-ghost btn-sm" data-ec-edit="'+esc(ec.id)+'">Modifier</button>'+
+                  '<button class="btn btn-danger btn-sm" data-ec-del="'+esc(ec.id)+'">Supprimer</button>'+
+                '</div></td></tr>';
+            }).join('')
+          : '<tr><td colspan="4" style="text-align:center;padding:20px;color:var(--muted);">Aucun EC</td></tr>') +
+        '</tbody></table></div><hr>' +
+        '<div style="font-weight:600;font-size:13px;margin-bottom:12px;">Ajouter un EC</div>' +
+        '<div class="form-row">' +
+          '<div class="form-group"><label class="form-label required">Nom</label><input type="text" id="ec-nom" placeholder="ex: Post-Assemblage"></div>' +
+          '<div class="form-group"><label class="form-label">Ordre</label><input type="number" id="ec-ordre" value="'+((ecs.length)+1)+'" min="1"></div>' +
+        '</div>' +
+        '<div class="form-row">' +
+          '<div class="form-group"><label class="form-label">Couleur</label><input type="color" id="ec-couleur" value="#3b82f6"></div>' +
+        '</div>' +
+        '<button class="btn btn-primary" id="btn-add-ec">Ajouter</button>';
+    }
+
+    UI.showModal('Gestion des ECs', buildBody(), '');
+
+    setTimeout(function() {
+      var body = document.getElementById('modal-body');
+      if (!body) return;
+
+      body.addEventListener('click', function(e) {
+        var delBtn  = e.target.closest('[data-ec-del]');
+        var editBtn = e.target.closest('[data-ec-edit]');
+
+        if (delBtn) {
+          var ecId = delBtn.getAttribute('data-ec-del');
+          UI.confirm('Supprimer l\'EC ?', function() {
+            App.call('deleteEC', ecId, function() {
+              App.state.ecs=(App.state.ecs||[]).filter(function(ec){ return String(ec.id)!==String(ecId); });
+              App.toast('EC supprimé.','success');
+              document.getElementById('modal-body').innerHTML=buildBody();
+              render(document.getElementById('page-content'));
+            });
+          });
+        }
+        if (editBtn) {
+          var ecId2 = editBtn.getAttribute('data-ec-edit');
+          var ec = (App.state.ecs||[]).find(function(e){ return String(e.id)===String(ecId2); });
+          if (!ec) return;
+          var nom   = prompt('Nouveau nom :', ec.nom); if (!nom) return;
+          var ordre = prompt('Ordre :', ec.ordre||'');
+          App.call('saveEC',{id:ec.id,nom:nom,couleur:ec.couleur,ordre:parseInt(ordre)||ec.ordre},function(){
+            App.state.ecs=(App.state.ecs||[]).map(function(e){ return String(e.id)===String(ecId2)?Object.assign({},e,{nom:nom,ordre:parseInt(ordre)||e.ordre}):e; });
+            App.toast('EC mis à jour.','success');
+            document.getElementById('modal-body').innerHTML=buildBody();
+            render(document.getElementById('page-content'));
+          });
+        }
+      });
+
+      var addBtn = document.getElementById('btn-add-ec');
+      if (addBtn) addBtn.addEventListener('click', function() {
+        var nom = (document.getElementById('ec-nom').value||'').trim();
+        if (!nom) { App.toast('Nom requis.','error'); return; }
+        addBtn.disabled=true;
+        App.call('saveEC',{nom:nom,couleur:document.getElementById('ec-couleur').value,ordre:parseInt(document.getElementById('ec-ordre').value)||((App.state.ecs||[]).length+1)},function(r){
+          App.state.ecs=(App.state.ecs||[]).concat([Object.assign({nom:nom},r)]);
+          App.toast('EC ajouté.','success');
+          document.getElementById('modal-body').innerHTML=buildBody();
+          render(document.getElementById('page-content'));
+        });
+      });
+    }, 50);
+  }
+
+  return { render: render };
+})();
+</script>

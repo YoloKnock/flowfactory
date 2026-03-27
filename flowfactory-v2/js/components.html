@@ -1,0 +1,451 @@
+<script>
+/* ============================================================
+   FLOWFACTORY v2 — UI : composants réutilisables
+   ============================================================ */
+
+var UI = {
+
+  /* ── Badge générique ─────────────────────────────────────── */
+  // type : success | warning | danger | info | muted | purple
+  badge: function (text, type) {
+    var t = type || 'muted';
+    return '<span class="badge badge-' + t + '">' + App._escapeHtml(text) + '</span>';
+  },
+
+  /* ── Badge de statut ─────────────────────────────────────── */
+  // planifié → muted, en_cours → info, terminé → success,
+  // bloqué → danger, en_retard → warning, annulé → danger
+  statutBadge: function (statut) {
+    var map = {
+      planifie:  { label: 'Planifié',   type: 'muted'   },
+      planifié:  { label: 'Planifié',   type: 'muted'   },
+      en_cours:  { label: 'En cours',   type: 'info'    },
+      termine:   { label: 'Terminé',    type: 'success' },
+      terminé:   { label: 'Terminé',    type: 'success' },
+      bloque:    { label: 'Bloqué',     type: 'danger'  },
+      bloqué:    { label: 'Bloqué',     type: 'danger'  },
+      en_retard: { label: 'En retard',  type: 'warning' },
+      annule:    { label: 'Annulé',     type: 'danger'  },
+      annulé:    { label: 'Annulé',     type: 'danger'  },
+      ouvert:    { label: 'Ouvert',     type: 'warning' },
+      resolu:    { label: 'Résolu',     type: 'success' },
+      résolu:    { label: 'Résolu',     type: 'success' },
+      ferme:     { label: 'Fermé',      type: 'muted'   },
+      fermé:     { label: 'Fermé',      type: 'muted'   }
+    };
+    var key = (statut || '').toLowerCase().replace(/\s/g, '_');
+    var entry = map[key];
+    if (entry) return UI.badge(entry.label, entry.type);
+    return UI.badge(statut || '—', 'muted');
+  },
+
+  /* ── Badge de priorité ───────────────────────────────────── */
+  // critique → danger, haute → warning, moyenne → info, basse → muted
+  prioriteBadge: function (priorite) {
+    var map = {
+      critique: { label: 'Critique', type: 'danger'  },
+      haute:    { label: 'Haute',    type: 'warning' },
+      moyenne:  { label: 'Moyenne',  type: 'info'    },
+      basse:    { label: 'Basse',    type: 'muted'   }
+    };
+    var key = (priorite || '').toLowerCase();
+    var entry = map[key];
+    if (entry) return UI.badge(entry.label, entry.type);
+    return UI.badge(priorite || '—', 'muted');
+  },
+
+  /* ── Spinner HTML ────────────────────────────────────────── */
+  spinner: function (size) {
+    var cls = 'spinner';
+    if (size === 'sm') cls += ' spinner-sm';
+    if (size === 'lg') cls += ' spinner-lg';
+    return '<div class="' + cls + '"></div>';
+  },
+
+  /* ── KPI Card ────────────────────────────────────────────── */
+  // colorClass : text-accent | text-success | text-warning | text-danger | text-purple
+  kpiCard: function (title, value, subtitle, colorClass) {
+    var cssVar = 'var(--accent)';
+    var colorMap = {
+      'text-accent':  'var(--accent)',
+      'text-success': 'var(--success)',
+      'text-warning': 'var(--warning)',
+      'text-danger':  'var(--danger)',
+      'text-purple':  'var(--purple)',
+      'text-muted':   'var(--muted)'
+    };
+    if (colorClass && colorMap[colorClass]) cssVar = colorMap[colorClass];
+
+    return (
+      '<div class="kpi-card" style="--kpi-color:' + cssVar + ';">' +
+        '<p class="kpi-title">' + App._escapeHtml(title) + '</p>' +
+        '<p class="kpi-value">' + App._escapeHtml(String(value !== undefined ? value : '—')) + '</p>' +
+        (subtitle ? '<p class="kpi-subtitle">' + App._escapeHtml(subtitle) + '</p>' : '') +
+      '</div>'
+    );
+  },
+
+  /* ── État vide ───────────────────────────────────────────── */
+  emptyState: function (message, icon) {
+    var iconSvg = icon ||
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+        '<circle cx="12" cy="12" r="10"/>' +
+        '<line x1="12" y1="8" x2="12" y2="12"/>' +
+        '<line x1="12" y1="16" x2="12.01" y2="16"/>' +
+      '</svg>';
+
+    return (
+      '<div class="empty-state">' +
+        '<div class="empty-state-icon">' + iconSvg + '</div>' +
+        '<p class="empty-state-message">' + App._escapeHtml(message) + '</p>' +
+      '</div>'
+    );
+  },
+
+  /* ── Options pour <select> ───────────────────────────────── */
+  // items         : tableau d'objets
+  // valueKey      : clé de la valeur dans l'objet
+  // labelKey      : clé du libellé dans l'objet (peut être une fonction)
+  // selectedValue : valeur actuellement sélectionnée
+  // placeholder   : texte de l'option vide (optionnel)
+  selectOptions: function (items, valueKey, labelKey, selectedValue, placeholder) {
+    var html = '';
+    if (placeholder !== undefined && placeholder !== null) {
+      html += '<option value="">' + App._escapeHtml(placeholder) + '</option>';
+    }
+    if (!items || !items.length) return html;
+    for (var i = 0; i < items.length; i++) {
+      var item  = items[i];
+      var val   = item[valueKey];
+      var label = typeof labelKey === 'function' ? labelKey(item) : item[labelKey];
+      var sel   = (String(val) === String(selectedValue)) ? ' selected' : '';
+      html += '<option value="' + App._escapeHtml(val) + '"' + sel + '>' +
+                App._escapeHtml(label) +
+              '</option>';
+    }
+    return html;
+  },
+
+  /* ── Tableau HTML ────────────────────────────────────────── */
+  // headers : [{label, key, render?, align?}]
+  // rows    : tableau d'objets
+  // options : { emptyMessage?, rowClass?, onRowClick? }
+  table: function (headers, rows, options) {
+    options = options || {};
+
+    if (!rows || rows.length === 0) {
+      return UI.emptyState(options.emptyMessage || 'Aucune donnée à afficher.');
+    }
+
+    var html = '<div class="table-wrapper"><table class="table"><thead><tr>';
+    for (var h = 0; h < headers.length; h++) {
+      var align = headers[h].align ? ' style="text-align:' + headers[h].align + '"' : '';
+      html += '<th' + align + '>' + App._escapeHtml(headers[h].label) + '</th>';
+    }
+    html += '</tr></thead><tbody>';
+
+    for (var r = 0; r < rows.length; r++) {
+      var row  = rows[r];
+      var rowClass = typeof options.rowClass === 'function' ? options.rowClass(row) : '';
+      var rowClick = typeof options.onRowClick === 'function'
+        ? ' style="cursor:pointer;" onclick="UI._tableRowClick(this,' + r + ')"'
+        : '';
+      html += '<tr class="' + rowClass + '"' + rowClick + '>';
+      for (var c = 0; c < headers.length; c++) {
+        var col   = headers[c];
+        var align = col.align ? ' style="text-align:' + col.align + '"' : '';
+        var cell;
+        if (typeof col.render === 'function') {
+          cell = col.render(row[col.key], row, r);
+        } else {
+          var val = row[col.key];
+          cell = App._escapeHtml(val !== undefined && val !== null ? String(val) : '—');
+        }
+        html += '<td' + align + '>' + cell + '</td>';
+      }
+      html += '</tr>';
+    }
+
+    html += '</tbody></table></div>';
+    return html;
+  },
+
+  // Stockage interne pour les callbacks de clic sur les lignes
+  _tableRowCallbacks: {},
+  _tableRowClick: function (rowEl, idx) {
+    // Utilisé en interne si besoin — non exposé directement
+  },
+
+  /* ── Modal ───────────────────────────────────────────────── */
+  showModal: function (title, bodyHtml, footerHtml, size) {
+    var overlay  = document.getElementById('modal-overlay');
+    var modalBox = document.getElementById('modal-box');
+    var titleEl  = document.getElementById('modal-title');
+    var bodyEl   = document.getElementById('modal-body');
+    var footerEl = document.getElementById('modal-footer');
+
+    if (!overlay || !titleEl || !bodyEl || !footerEl) return;
+
+    // Taille de la modal
+    if (modalBox) {
+      modalBox.classList.remove('modal-sm', 'modal-lg', 'modal-xl');
+      if (size) modalBox.classList.add('modal-' + size);
+    }
+
+    titleEl.textContent = title || '';
+    bodyEl.innerHTML    = bodyHtml || '';
+    footerEl.innerHTML  = footerHtml || '';
+
+    overlay.style.display = 'flex';
+    document.body.style.overflow = 'hidden';
+
+    // Focus sur le premier champ du formulaire si présent
+    setTimeout(function () {
+      var firstInput = bodyEl.querySelector('input, select, textarea');
+      if (firstInput) firstInput.focus();
+    }, 80);
+  },
+
+  hideModal: function () {
+    var overlay = document.getElementById('modal-overlay');
+    if (overlay) overlay.style.display = 'none';
+    document.body.style.overflow = '';
+
+    // Vider le contenu après la fermeture
+    var bodyEl   = document.getElementById('modal-body');
+    var footerEl = document.getElementById('modal-footer');
+    if (bodyEl)   bodyEl.innerHTML   = '';
+    if (footerEl) footerEl.innerHTML = '';
+  },
+
+  /* ── Modal de confirmation (Promise) ─────────────────────── */
+  confirm: function (message, confirmLabel, cancelLabel) {
+    return new Promise(function (resolve) {
+      var confirmText = confirmLabel || 'Confirmer';
+      var cancelText  = cancelLabel  || 'Annuler';
+      var escapedMsg  = App._escapeHtml(message);
+
+      var body =
+        '<p style="font-size:14px;line-height:1.6;color:var(--text);">' + escapedMsg + '</p>';
+
+      var footer =
+        '<button class="btn btn-ghost" onclick="UI._confirmResolve(false)">' + App._escapeHtml(cancelText) + '</button>' +
+        '<button class="btn btn-primary" id="confirm-ok-btn" onclick="UI._confirmResolve(true)">' + App._escapeHtml(confirmText) + '</button>';
+
+      UI._confirmCallback = resolve;
+      UI.showModal('Confirmation', body, footer, 'sm');
+
+      // Focus sur le bouton de confirmation
+      setTimeout(function () {
+        var btn = document.getElementById('confirm-ok-btn');
+        if (btn) btn.focus();
+      }, 90);
+    });
+  },
+
+  // Résolution interne de la promesse de confirmation
+  _confirmCallback: null,
+  _confirmResolve: function (value) {
+    UI.hideModal();
+    if (typeof UI._confirmCallback === 'function') {
+      UI._confirmCallback(value);
+      UI._confirmCallback = null;
+    }
+  },
+
+  /* ── Modal de confirmation destructive ──────────────────── */
+  confirmDanger: function (message, confirmLabel) {
+    return new Promise(function (resolve) {
+      var label      = confirmLabel || 'Supprimer';
+      var escapedMsg = App._escapeHtml(message);
+
+      var body =
+        '<div class="flex gap-3 items-center" style="margin-bottom:12px;">' +
+          '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">' +
+            '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>' +
+            '<line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>' +
+          '</svg>' +
+          '<p style="font-size:14px;line-height:1.6;color:var(--text);">' + escapedMsg + '</p>' +
+        '</div>';
+
+      var footer =
+        '<button class="btn btn-ghost" onclick="UI._confirmResolve(false)">' + App._escapeHtml('Annuler') + '</button>' +
+        '<button class="btn btn-danger" id="confirm-ok-btn" onclick="UI._confirmResolve(true)">' + App._escapeHtml(label) + '</button>';
+
+      UI._confirmCallback = resolve;
+      UI.showModal('Attention', body, footer, 'sm');
+
+      setTimeout(function () {
+        var btn = document.getElementById('confirm-ok-btn');
+        if (btn) btn.focus();
+      }, 90);
+    });
+  },
+
+  /* ── Formulaire helper : lire les valeurs d'un form ─────── */
+  // Retourne un objet { fieldName: value } depuis un <form> ou un conteneur
+  readForm: function (containerEl) {
+    var result = {};
+    if (!containerEl) return result;
+    var inputs = containerEl.querySelectorAll('input, select, textarea');
+    for (var i = 0; i < inputs.length; i++) {
+      var el   = inputs[i];
+      var name = el.getAttribute('name') || el.id;
+      if (!name) continue;
+      if (el.type === 'checkbox') {
+        result[name] = el.checked;
+      } else if (el.type === 'radio') {
+        if (el.checked) result[name] = el.value;
+      } else {
+        result[name] = el.value;
+      }
+    }
+    return result;
+  },
+
+  /* ── Validation simple d'un formulaire ──────────────────── */
+  // rules : [{ field, label, required?, minLength?, isNumber? }]
+  // containerEl : le conteneur du formulaire
+  // Retourne { valid: bool, errors: { field: message } }
+  validateForm: function (data, rules) {
+    var errors = {};
+    for (var i = 0; i < rules.length; i++) {
+      var rule  = rules[i];
+      var val   = data[rule.field];
+      var label = rule.label || rule.field;
+
+      if (rule.required && (val === undefined || val === null || String(val).trim() === '')) {
+        errors[rule.field] = label + ' est obligatoire.';
+        continue;
+      }
+      if (rule.minLength && val && String(val).length < rule.minLength) {
+        errors[rule.field] = label + ' doit contenir au moins ' + rule.minLength + ' caractères.';
+        continue;
+      }
+      if (rule.isNumber && val !== '' && val !== undefined && isNaN(parseFloat(val))) {
+        errors[rule.field] = label + ' doit être un nombre.';
+        continue;
+      }
+      if (rule.min !== undefined && val !== '' && parseFloat(val) < rule.min) {
+        errors[rule.field] = label + ' doit être supérieur ou égal à ' + rule.min + '.';
+        continue;
+      }
+      if (rule.max !== undefined && val !== '' && parseFloat(val) > rule.max) {
+        errors[rule.field] = label + ' doit être inférieur ou égal à ' + rule.max + '.';
+        continue;
+      }
+    }
+    return { valid: Object.keys(errors).length === 0, errors: errors };
+  },
+
+  /* ── Affiche les erreurs de validation dans le formulaire ── */
+  showFormErrors: function (containerEl, errors) {
+    // Effacer les anciennes erreurs
+    var oldErrors = containerEl.querySelectorAll('.form-error-msg');
+    for (var i = 0; i < oldErrors.length; i++) {
+      oldErrors[i].parentNode.removeChild(oldErrors[i]);
+    }
+    var oldHighlights = containerEl.querySelectorAll('.input-error');
+    for (var j = 0; j < oldHighlights.length; j++) {
+      oldHighlights[j].classList.remove('input-error');
+    }
+
+    for (var field in errors) {
+      if (!errors.hasOwnProperty(field)) continue;
+      var el = containerEl.querySelector('[name="' + field + '"], #' + field);
+      if (el) {
+        el.classList.add('input-error');
+        var errSpan = document.createElement('span');
+        errSpan.className = 'form-error form-error-msg';
+        errSpan.textContent = errors[field];
+        el.parentNode.insertBefore(errSpan, el.nextSibling);
+      }
+    }
+  },
+
+  /* ── Couleur de pastille pour un EC ─────────────────────── */
+  colorDot: function (color) {
+    return '<span class="color-dot" style="background:' + App._escapeHtml(color || '#94a3b8') + ';"></span>';
+  },
+
+  /* ── Pagination simple ───────────────────────────────────── */
+  // totalItems, currentPage, pageSize, onPageFn (nom de fonction globale en string)
+  pagination: function (totalItems, currentPage, pageSize, onPageFn) {
+    var totalPages = Math.ceil(totalItems / pageSize);
+    if (totalPages <= 1) return '';
+
+    var html = '<div class="flex flex-center gap-2 mt-4">';
+
+    // Précédent
+    if (currentPage > 1) {
+      html += '<button class="btn btn-ghost btn-sm" onclick="' + onPageFn + '(' + (currentPage - 1) + ')">' +
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>' +
+        '</button>';
+    }
+
+    // Pages
+    var start = Math.max(1, currentPage - 2);
+    var end   = Math.min(totalPages, currentPage + 2);
+
+    if (start > 1) {
+      html += '<button class="btn btn-ghost btn-sm" onclick="' + onPageFn + '(1)">1</button>';
+      if (start > 2) html += '<span class="text-muted" style="padding:0 4px;">…</span>';
+    }
+
+    for (var p = start; p <= end; p++) {
+      var active = (p === currentPage) ? ' btn-primary' : ' btn-ghost';
+      html += '<button class="btn btn-sm' + active + '" onclick="' + onPageFn + '(' + p + ')">' + p + '</button>';
+    }
+
+    if (end < totalPages) {
+      if (end < totalPages - 1) html += '<span class="text-muted" style="padding:0 4px;">…</span>';
+      html += '<button class="btn btn-ghost btn-sm" onclick="' + onPageFn + '(' + totalPages + ')">' + totalPages + '</button>';
+    }
+
+    // Suivant
+    if (currentPage < totalPages) {
+      html += '<button class="btn btn-ghost btn-sm" onclick="' + onPageFn + '(' + (currentPage + 1) + ')">' +
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>' +
+        '</button>';
+    }
+
+    html += '<span class="text-muted text-sm">' + totalItems + ' éléments</span>';
+    html += '</div>';
+    return html;
+  },
+
+  /* ── Icônes SVG courantes ────────────────────────────────── */
+  icon: function (name, size) {
+    var s = size || 16;
+    var attrs = 'width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
+
+    var icons = {
+      edit:    '<svg ' + attrs + '><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
+      trash:   '<svg ' + attrs + '><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
+      plus:    '<svg ' + attrs + '><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+      search:  '<svg ' + attrs + '><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+      refresh: '<svg ' + attrs + '><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>',
+      filter:  '<svg ' + attrs + '><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>',
+      download:'<svg ' + attrs + '><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+      eye:     '<svg ' + attrs + '><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+      check:   '<svg ' + attrs + '><polyline points="20 6 9 17 4 12"/></svg>',
+      x:       '<svg ' + attrs + '><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+      info:    '<svg ' + attrs + '><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+      alert:   '<svg ' + attrs + '><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+      calendar:'<svg ' + attrs + '><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+      clock:   '<svg ' + attrs + '><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+      user:    '<svg ' + attrs + '><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+      users:   '<svg ' + attrs + '><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+      settings:'<svg ' + attrs + '><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>',
+      'arrow-up':    '<svg ' + attrs + '><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
+      'arrow-down':  '<svg ' + attrs + '><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>',
+      'chevron-right': '<svg ' + attrs + '><polyline points="9 18 15 12 9 6"/></svg>',
+      'chevron-down':  '<svg ' + attrs + '><polyline points="6 9 12 15 18 9"/></svg>',
+      'external-link': '<svg ' + attrs + '><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+      'copy':          '<svg ' + attrs + '><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
+    };
+
+    return icons[name] || icons.info;
+  }
+};
+</script>

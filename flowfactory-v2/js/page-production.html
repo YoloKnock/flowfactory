@@ -1,0 +1,64 @@
+<script>
+/* ============================================================
+   PageProduction — Wrapper onglets : Gantt | Planning MSN | File d'attente
+   ============================================================ */
+var PageProduction = (function () {
+
+  var _tab = 'gantt';
+
+  var TABS = [
+    { id: 'gantt',    label: 'Gantt',          perm: 'voir_gantt',    mod: function () { return typeof PageGantt    !== 'undefined' ? PageGantt    : null; } },
+    { id: 'planning', label: 'Planning MSN',   perm: 'voir_planning', mod: function () { return typeof PagePlanning !== 'undefined' ? PagePlanning : null; } },
+    { id: 'queue',    label: "File d'attente", perm: 'voir_queue',    mod: function () { return typeof PageQueue    !== 'undefined' ? PageQueue    : null; } }
+  ];
+
+  function _visibleTabs() {
+    return TABS.filter(function (t) { return !t.perm || App.hasPermission(t.perm); });
+  }
+
+  function render(container) {
+    var visible = _visibleTabs();
+    if (!visible.length) {
+      container.innerHTML = '<p style="padding:20px;color:var(--muted);">Accès non autorisé.</p>';
+      return;
+    }
+    if (!visible.some(function (t) { return t.id === _tab; })) _tab = visible[0].id;
+    _draw(container, visible);
+  }
+
+  function _draw(container, visible) {
+    var bar = '<div style="display:flex;border-bottom:2px solid var(--border);background:var(--surface);padding:0 20px;flex-shrink:0;">' +
+      visible.map(function (t) {
+        var on = t.id === _tab;
+        return '<button onclick="PageProduction._switch(\'' + t.id + '\')" style="background:none;border:none;' +
+          'border-bottom:2px solid ' + (on ? 'var(--accent)' : 'transparent') + ';margin-bottom:-2px;' +
+          'padding:12px 18px;cursor:pointer;font-size:13px;font-weight:' + (on ? '600' : '400') + ';' +
+          'color:' + (on ? 'var(--accent)' : 'var(--muted)') + ';transition:all .15s;">' +
+          t.label + '</button>';
+      }).join('') +
+    '</div>' +
+    '<div id="pp-tab-content" style="flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;"></div>';
+
+    container.style.cssText = 'display:flex;flex-direction:column;height:100%;overflow:hidden;';
+    container.innerHTML = bar;
+    _renderContent();
+  }
+
+  function _renderContent() {
+    var el = document.getElementById('pp-tab-content');
+    if (!el) return;
+    el.innerHTML = '';
+    var tab = TABS.find(function (t) { return t.id === _tab; });
+    var mod = tab && tab.mod();
+    if (mod && typeof mod.render === 'function') mod.render(el);
+  }
+
+  function _switch(tabId) {
+    _tab = tabId;
+    var c = document.getElementById('page-content');
+    if (c) _draw(c, _visibleTabs());
+  }
+
+  return { render: render, _switch: _switch };
+})();
+</script>

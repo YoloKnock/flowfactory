@@ -1,0 +1,477 @@
+<script>
+// ============================================================
+// page-queue.html — File d'attente par station
+// Vue opérationnelle : charge à venir par station, horizon configurable
+// ============================================================
+
+var PageQueue = (function () {
+  'use strict';
+
+  // ─── État local ───────────────────────────────────────────
+  var _planning  = [];   // toutes les lignes planning
+  var _msnList   = [];   // liste des MSNs
+  var _ts        = [];   // travaux supplémentaires (pour comptage)
+  var _incidents = [];   // incidents (pour comptage)
+
+  var _filterEc  = '';   // filtre EC (id ou '' pour tous)
+  var _horizon   = 21;   // jours à venir (7 / 14 / 21 / 30)
+
+  // ─── Utilitaires ─────────────────────────────────────────
+
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function todayDate() {
+    var d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+
+  function parseDate(s) {
+    if (!s) return null;
+    if (s instanceof Date) return s;
+    var d = new Date(s);
+    if (isNaN(d.getTime()) || d.getFullYear() < 2000) return null;
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+
+  function diffDays(a, b) {
+    // b - a en jours
+    return Math.round((b - a) / 86400000);
+  }
+
+  // ─── Ordre de tri des stations ────────────────────────────
+
+  function stationOrder(stId) {
+    var st = (App.state.stations || []).find(function (s) { return String(s.id) === String(stId); });
+    if (!st) return 9999;
+    var ec = (App.state.ecs || []).find(function (e) { return String(e.id) === String(st.ec_id); });
+    return ((ec ? (parseInt(ec.ordre) || 0) : 0) * 10000) + (parseInt(stId) || 0);
+  }
+
+  // ─── Couleur hexadécimale d'un EC ─────────────────────────
+
+  function ecColor(ec) {
+    if (!ec) return 'var(--muted)';
+    if (ec.couleur) return esc(ec.couleur);
+    var palette = ['#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#84cc16'];
+    var idx     = (App.state.ecs || []).findIndex(function (e) { return String(e.id) === String(ec.id); });
+    return palette[Math.max(0, idx) % palette.length];
+  }
+
+  // ─── Render principal ─────────────────────────────────────
+
+  function render(container) {
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">File d\'attente</div>' +
+          '<div class="page-subtitle">Charge à venir par station — horizon configurable</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card mb-4" style="padding:14px 16px;">' +
+        '<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">' +
+          '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<span style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;">EC</span>' +
+            '<select id="queue-filter-ec" style="padding:7px 32px 7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+              '<option value="">Tous les ECs</option>' +
+              buildEcOptions() +
+            '</select>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<span style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;">Horizon</span>' +
+            '<div style="display:flex;gap:4px;" id="queue-horizon-btns">' +
+              horizonBtn(7,  false) +
+              horizonBtn(14, false) +
+              horizonBtn(21, true)  +
+              horizonBtn(30, false) +
+            '</div>' +
+          '</div>' +
+          '<div style="margin-left:auto;">' +
+            '<button class="btn btn-ghost btn-sm" id="queue-btn-refresh">' +
+              '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>' +
+              'Rafraîchir</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div id="queue-body">' +
+        '<div style="display:flex;justify-content:center;padding:64px;"><div class="spinner"></div></div>' +
+      '</div>';
+
+    var ecSel = container.querySelector('#queue-filter-ec');
+    if (ecSel) {
+      ecSel.addEventListener('change', function () {
+        _filterEc = this.value;
+        renderQueue();
+      });
+    }
+
+    container.addEventListener('click', function (e) {
+      var hBtn = e.target.closest('[data-horizon]');
+      if (hBtn) {
+        _horizon = parseInt(hBtn.getAttribute('data-horizon'), 10) || 21;
+        var allH = container.querySelectorAll('[data-horizon]');
+        allH.forEach(function (b) {
+          var active = parseInt(b.getAttribute('data-horizon'), 10) === _horizon;
+          b.style.background  = active ? 'var(--accent)' : 'var(--surface-2)';
+          b.style.color       = active ? '#fff' : 'var(--text)';
+          b.style.borderColor = active ? 'var(--accent)' : 'var(--border)';
+        });
+        renderQueue();
+      }
+    });
+
+    var refreshBtn = container.querySelector('#queue-btn-refresh');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        var body = document.getElementById('queue-body');
+        if (body) body.innerHTML = '<div style="display:flex;justify-content:center;padding:64px;"><div class="spinner"></div></div>';
+        ['getPlanning', 'getMSNList', 'getTS', 'getIncidents'].forEach(function (fn) {
+          Object.keys(App._cache || {}).forEach(function (k) {
+            if (k.indexOf(fn + ':') === 0) {
+              delete App._cache[k];
+              delete App._cacheTs[k];
+            }
+          });
+        });
+        loadAll();
+      });
+    }
+
+    loadAll();
+  }
+
+  function horizonBtn(days, active) {
+    var bg     = active ? 'var(--accent)'  : 'var(--surface-2)';
+    var color  = active ? '#fff'           : 'var(--text)';
+    var border = active ? 'var(--accent)'  : 'var(--border)';
+    return '<button data-horizon="' + days + '"' +
+      ' style="padding:5px 13px;font-size:12px;font-weight:600;' +
+        'background:' + bg + ';color:' + color + ';' +
+        'border:1px solid ' + border + ';border-radius:6px;cursor:pointer;">' +
+      days + 'j</button>';
+  }
+
+  function buildEcOptions() {
+    var ecs = App.activeUap
+      ? (App.state.ecs || []).filter(function (e) {
+          return App.getActiveUapEcIds().indexOf(String(e.id)) !== -1;
+        })
+      : (App.state.ecs || []);
+    return ecs.map(function (ec) {
+      return '<option value="' + esc(ec.id) + '">' + esc(ec.nom || ec.id) + '</option>';
+    }).join('');
+  }
+
+  // ─── Chargement des données (4 appels parallèles) ─────────
+
+  function loadAll() {
+    var pending = 4;
+    function done() { if (--pending === 0) renderQueue(); }
+
+    var planArgs = App.activeUap ? { uap_id: App.activeUap } : {};
+    var tsArgs   = App.activeUap ? { uap_id: App.activeUap } : {};
+    var incArgs  = App.activeUap ? { uap_id: App.activeUap } : {};
+
+    App.call('getPlanning', planArgs, function (data) {
+      _planning = Array.isArray(data) ? data : [];
+      done();
+    }, function (e) {
+      _planning = [];
+      App.toast((e && e.message) ? e.message : 'Erreur chargement planning.', 'error');
+      done();
+    });
+
+    App.call('getMSNList', App.activeUap || null, function (data) {
+      _msnList = Array.isArray(data) ? data : [];
+      done();
+    }, function () { _msnList = []; done(); });
+
+    App.call('getTS', tsArgs, function (data) {
+      _ts = Array.isArray(data) ? data : [];
+      done();
+    }, function () { _ts = []; done(); });
+
+    App.call('getIncidents', incArgs, function (data) {
+      _incidents = Array.isArray(data) ? data : [];
+      done();
+    }, function () { _incidents = []; done(); });
+  }
+
+  // ─── Rendu de la file d'attente ───────────────────────────
+
+  function renderQueue() {
+    var body = document.getElementById('queue-body');
+    if (!body) return;
+
+    var today   = todayDate();
+    var horizon = new Date(today.getTime() + _horizon * 86400000);
+
+    var activeEcIds = App.activeUap ? App.getActiveUapEcIds() : null;
+    var stations = (App.state.stations || []).filter(function (st) {
+      if (activeEcIds && activeEcIds.indexOf(String(st.ec_id)) === -1) return false;
+      if (_filterEc && String(st.ec_id) !== String(_filterEc)) return false;
+      return true;
+    }).slice().sort(function (a, b) {
+      return stationOrder(a.id) - stationOrder(b.id);
+    });
+
+    // Construire un map stationId → lignes filtrées
+    // Garder : en_cours | planifié ET date_debut_ppr <= horizon
+    var queueMap = {};
+    stations.forEach(function (st) { queueMap[String(st.id)] = []; });
+
+    _planning.forEach(function (line) {
+      var stId   = String(line.station_id);
+      if (!queueMap.hasOwnProperty(stId)) return;
+      var statut = (line.statut || '').toLowerCase();
+      var debut  = parseDate(line.date_debut_ppr);
+      if (statut === 'en_cours') {
+        queueMap[stId].push(line);
+      } else if ((statut === 'planifié' || statut === 'planifie') && debut && debut <= horizon) {
+        queueMap[stId].push(line);
+      }
+    });
+
+    var stationsWithData = stations.filter(function (st) {
+      return queueMap[String(st.id)] && queueMap[String(st.id)].length > 0;
+    });
+
+    if (!stationsWithData.length) {
+      body.innerHTML = UI.emptyState(
+        'Aucune station n\'a de MSN en cours ou prévu dans les ' + _horizon + ' prochains jours.'
+      );
+      return;
+    }
+
+    var html = '';
+    stationsWithData.forEach(function (st) {
+      var lines = queueMap[String(st.id)].slice().sort(function (a, b) {
+        var da = parseDate(a.date_debut_ppr), db = parseDate(b.date_debut_ppr);
+        if (!da && !db) return 0;
+        if (!da) return 1;
+        if (!db) return -1;
+        return da - db;
+      });
+
+      var ec    = (App.state.ecs || []).find(function (e) { return String(e.id) === String(st.ec_id); });
+      var color = ecColor(ec);
+      var ecNom = ec ? esc(ec.nom || ec.id) : esc(st.ec_id || '');
+
+      var nbEnCours  = lines.filter(function (l) { return (l.statut || '').toLowerCase() === 'en_cours'; }).length;
+      var nbPlanifie = lines.length - nbEnCours;
+
+      html += buildStationCard(st, lines, ec, color, ecNom, nbEnCours, nbPlanifie, today, horizon);
+    });
+
+    body.innerHTML = html;
+  }
+
+  // ─── Construction d'une carte station ─────────────────────
+
+  function buildStationCard(st, lines, ec, color, ecNom, nbEnCours, nbPlanifie, today, horizon) {
+    var nbBatis = parseInt(st.nb_batis || st.nb_bati || 1);
+
+    // Calcul bâtis libres actuellement
+    var enCoursLines = lines.filter(function (l) { return (l.statut || '').toLowerCase() === 'en_cours'; });
+    var nbLibres = Math.max(0, nbBatis - enCoursLines.length);
+
+    var badgeEnCours  = nbEnCours  > 0 ? '<span class="badge badge-info">' + nbEnCours  + ' en cours</span>'  : '';
+    var badgePlanifie = nbPlanifie > 0 ? '<span class="badge badge-muted">' + nbPlanifie + ' à venir</span>'  : '';
+    var badgeBatis    = nbLibres   > 0
+      ? '<span class="badge" style="background:#10b981;color:#fff;">' + nbLibres + ' bâti' + (nbLibres > 1 ? 's' : '') + ' libre' + (nbLibres > 1 ? 's' : '') + '</span>'
+      : '';
+
+    return (
+      '<div class="card" style="margin-bottom:16px;overflow:hidden;">' +
+        // En-tête station
+        '<div style="display:flex;align-items:center;justify-content:space-between;' +
+          'padding:12px 16px;border-bottom:1px solid var(--border);background:var(--surface-2);">' +
+          '<div style="display:flex;align-items:center;gap:10px;">' +
+            '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + color + ';flex-shrink:0;"></span>' +
+            '<span style="font-size:11px;font-weight:600;color:' + color + ';text-transform:uppercase;letter-spacing:.5px;">' + ecNom + '</span>' +
+            '<span style="color:var(--muted);">·</span>' +
+            '<span style="font-weight:700;font-size:14px;">' + esc(st.id) + '</span>' +
+            (st.nom ? '<span style="color:var(--muted);font-size:13px;">' + esc(st.nom) + '</span>' : '') +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<span style="font-size:11px;color:var(--muted);">' +
+              '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-1px;margin-right:3px;"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>' +
+              nbBatis + ' bâti' + (nbBatis > 1 ? 's' : '') +
+            '</span>' +
+            badgeEnCours +
+            badgePlanifie +
+            badgeBatis +
+          '</div>' +
+        '</div>' +
+        // Tableau des MSN
+        '<div class="table-wrapper" style="margin:0;">' +
+          '<table class="table" style="margin:0;">' +
+            '<thead><tr>' +
+              '<th>MSN</th>' +
+              '<th>Statut</th>' +
+              '<th>PPR Début</th>' +
+              '<th>PPR Fin</th>' +
+              '<th>Réel Début</th>' +
+              '<th>Réel Fin</th>' +
+              '<th style="text-align:center;">Δ PPR</th>' +
+              '<th style="text-align:center;">TS actifs</th>' +
+              '<th style="text-align:center;">Incidents</th>' +
+            '</tr></thead>' +
+            '<tbody>' + buildStationRows(lines, today, horizon, nbBatis, enCoursLines) + '</tbody>' +
+          '</table>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ─── Construction des lignes d'une station ─────────────────
+
+  function buildStationRows(lines, today, horizon, nbBatis, enCoursLines) {
+    return lines.map(function (line) {
+      var statut    = (line.statut || '').toLowerCase();
+      var isEnCours = statut === 'en_cours';
+      var isPlanifie = statut === 'planifié' || statut === 'planifie';
+
+      var debutPpr   = parseDate(line.date_debut_ppr);
+      var finPpr     = parseDate(line.date_fin_ppr);
+      var debutReel  = parseDate(line.date_debut_reelle);
+      var finReel    = parseDate(line.date_fin_reelle);
+
+      // Label MSN
+      var msn    = _msnList.find(function (m) { return String(m.id) === String(line.msn_id); });
+      var msnLbl = 'MSN ' + esc(String(line.msn_id || '—'));
+      if (msn && String(msn.id) !== '') msnLbl = 'MSN ' + esc(String(msn.id));
+
+      // Badge statut
+      var statutBadgeHtml = isEnCours
+        ? '<span class="badge badge-info">EN COURS</span>'
+        : '<span class="badge badge-muted">Planifié</span>';
+
+      // ─── Δ PPR ───────────────────────────────────────────
+      var deltaPprHtml;
+      if (isEnCours) {
+        if (debutPpr && today > debutPpr) {
+          var delta = diffDays(debutPpr, today);
+          deltaPprHtml = delta > 0
+            ? '<span style="color:var(--danger);font-weight:700;">+' + delta + 'j</span>'
+            : '<span style="color:var(--success);font-weight:700;">' + delta + 'j</span>';
+        } else {
+          deltaPprHtml = '<span style="color:var(--muted);">—</span>';
+        }
+      } else if (isPlanifie) {
+        if (debutPpr && today > debutPpr) {
+          deltaPprHtml = '<span style="color:var(--danger);font-size:13px;" title="Démarrage dépassé">❗ dépassé</span>';
+        } else if (debutPpr) {
+          var jAvant = diffDays(today, debutPpr);
+          deltaPprHtml = '<span style="color:var(--muted);">J-' + jAvant + '</span>';
+        } else {
+          deltaPprHtml = '<span style="color:var(--muted);">—</span>';
+        }
+      } else {
+        deltaPprHtml = '<span style="color:var(--muted);">—</span>';
+      }
+
+      // ─── Suggestion d'anticipation (planifié uniquement) ─
+      var anticipationHtml = '';
+      if (isPlanifie && debutPpr) {
+        // Dates de libération des bâtis en_cours (date_fin_reelle prioritaire, sinon fin_ppr)
+        var finDates = enCoursLines
+          .map(function (ec) { return parseDate(ec.date_fin_reelle) || parseDate(ec.date_fin_ppr); })
+          .filter(Boolean)
+          .sort(function (a, b) { return a - b; });
+
+        // Trouver la date à laquelle un bâti se libère
+        var nbOccupes = enCoursLines.length;
+        var nbLibresNow = Math.max(0, nbBatis - nbOccupes);
+        var earliestFree = null;
+
+        if (nbLibresNow > 0) {
+          earliestFree = today; // bâti déjà libre
+        } else {
+          // Simuler les libérations successives
+          var occ = nbOccupes;
+          for (var fi = 0; fi < finDates.length; fi++) {
+            occ--;
+            if (occ < nbBatis) { earliestFree = finDates[fi]; break; }
+          }
+        }
+
+        if (earliestFree) {
+          var gainJ = diffDays(earliestFree, debutPpr); // positif si earliestFree < debutPpr
+          if (gainJ > 0) {
+            var dispo = earliestFree.getTime() <= today.getTime()
+              ? 'Bâti libre maintenant'
+              : 'Libre dès ' + App.formatDate(earliestFree);
+            anticipationHtml =
+              '<span style="display:block;margin-top:3px;color:#10b981;font-size:10px;font-weight:700;letter-spacing:.2px;">' +
+                '▲ ' + dispo + ' — anticipable de ' + gainJ + 'j' +
+              '</span>';
+          }
+        }
+      }
+
+      // ─── Couleurs Réel ────────────────────────────────────
+      var realDebutHtml = debutReel
+        ? '<span style="white-space:nowrap;color:var(--text);font-size:12px;">' + esc(App.formatDate(debutReel)) + '</span>'
+        : '<span style="color:var(--muted);">—</span>';
+
+      var realFinHtml = finReel
+        ? '<span style="white-space:nowrap;color:var(--text);font-size:12px;">' + esc(App.formatDate(finReel)) + '</span>'
+        : '<span style="color:var(--muted);">—</span>';
+
+      // ─── TS / Incidents ───────────────────────────────────
+      var tsCount = _ts.filter(function (t) {
+        return String(t.station_id) === String(line.station_id) &&
+               String(t.msn_id)     === String(line.msn_id) &&
+               (t.statut === 'en_cours' || t.statut === 'en_attente');
+      }).length;
+      var tsBadgeHtml = tsCount > 0
+        ? '<span class="badge badge-warning">' + tsCount + '</span>'
+        : '<span style="color:var(--muted);">—</span>';
+
+      var incCount = _incidents.filter(function (i) {
+        return String(i.station_id) === String(line.station_id) &&
+               String(i.msn_id)     === String(line.msn_id) &&
+               (i.statut === 'ouvert' || i.statut === 'en_cours');
+      }).length;
+      var incBadgeHtml = incCount > 0
+        ? '<span class="badge badge-danger">● ' + incCount + '</span>'
+        : '<span style="color:var(--muted);">—</span>';
+
+      // ─── Style de ligne ───────────────────────────────────
+      var rowStyle = '';
+      if (isEnCours) {
+        rowStyle = ' style="background:rgba(59,130,246,.06);"';
+      } else if (isPlanifie && debutPpr && today > debutPpr) {
+        rowStyle = ' style="background:rgba(245,158,11,.06);"';
+      }
+
+      return '<tr' + rowStyle + '>' +
+        '<td><code style="font-size:12px;font-weight:600;">' + msnLbl + '</code>' + anticipationHtml + '</td>' +
+        '<td>' + statutBadgeHtml + '</td>' +
+        '<td style="white-space:nowrap;color:var(--muted);font-size:12px;">' + esc(App.formatDate(line.date_debut_ppr) || '—') + '</td>' +
+        '<td style="white-space:nowrap;color:var(--muted);font-size:12px;">' + esc(App.formatDate(line.date_fin_ppr)   || '—') + '</td>' +
+        '<td>' + realDebutHtml + '</td>' +
+        '<td>' + realFinHtml   + '</td>' +
+        '<td style="text-align:center;">' + deltaPprHtml + '</td>' +
+        '<td style="text-align:center;">' + tsBadgeHtml  + '</td>' +
+        '<td style="text-align:center;">' + incBadgeHtml + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  // ─── API publique ─────────────────────────────────────────
+
+  return { render: render };
+
+})();
+</script>

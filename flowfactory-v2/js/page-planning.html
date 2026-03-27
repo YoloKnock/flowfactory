@@ -1,0 +1,1413 @@
+<script>
+// ============================================================
+// page-planning.html — Planning MSN (FlowFactory v2)
+// Liste des MSN + vue détail fiche MSN avec tableau de stations
+// ============================================================
+
+var PagePlanning = (function () {
+  'use strict';
+
+  // ─── État local ───────────────────────────────────────────
+
+  var _msns        = [];     // liste MSN chargée
+  var _container   = null;   // référence au container DOM
+  var _detailMsn   = null;   // MSN en cours de vue détail
+  var _detailLines = [];     // lignes planning du MSN affiché
+  var _filterCompagnie = '';
+
+  // ─── Simulation "what-if" ─────────────────────────────────
+  var _simMode     = false;  // mode simulation actif
+  var _simData     = [];     // copie modifiable des lignes (simulation)
+  var _simOriginal = [];     // snapshot original (pour annuler)
+
+  // ─── Utilitaires ─────────────────────────────────────────
+
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function isoDate(d) {
+    if (!d) return '';
+    var dt = new Date(d);
+    if (isNaN(dt)) return '';
+    return dt.toISOString().split('T')[0];
+  }
+
+  function today() {
+    return isoDate(new Date());
+  }
+
+  function diffDays(d1, d2) {
+    if (!d1 || !d2) return null;
+    return Math.round((new Date(d2) - new Date(d1)) / 86400000);
+  }
+
+  function progressBar(pct, colorClass) {
+    var clamped = Math.min(100, Math.max(0, Math.round(pct || 0)));
+    return (
+      '<div class="progress" style="min-width:80px;">' +
+        '<div class="progress-bar ' + (colorClass || '') + '" style="width:' + clamped + '%;"></div>' +
+      '</div>'
+    );
+  }
+
+  function statutBadge(statut) {
+    var map = {
+      'terminé':  'badge-success',
+      'en_cours': 'badge-info',
+      'planifié': 'badge-muted',
+      'bloqué':   'badge-danger'
+    };
+    return '<span class="badge ' + (map[statut] || 'badge-muted') + '">' + esc(statut) + '</span>';
+  }
+
+  function prioriteBadge(p) {
+    var map = { haute: 'badge-danger', normale: 'badge-info', basse: 'badge-muted' };
+    return '<span class="badge ' + (map[p] || 'badge-muted') + '">' + esc(p || '—') + '</span>';
+  }
+
+  function canEdit() {
+    var user = App.state && App.state.user;
+    return user && user.permissions && user.permissions.indexOf('editer_planning') !== -1;
+  }
+
+  function canValidate() {
+    var user = App.state && App.state.user;
+    return user && user.permissions && user.permissions.indexOf('valider_passages') !== -1;
+  }
+
+  // Label de station
+  function stationLabel(stationId) {
+    var state    = App.state;
+    var stations = state.stations || [];
+    var ecs      = state.ecs      || [];
+    var st = stations.find(function (s) { return String(s.id) === String(stationId); });
+    if (!st) return 'Station ' + stationId;
+    var ec = ecs.find(function (e) { return String(e.id) === String(st.ec_id); });
+    if (!ec) return String(stationId);
+    if (String(stationId).indexOf(String(ec.id)) === 0) return String(stationId);
+    return ec.nom + ' · ' + stationId;
+  }
+
+  // Label de l'EC d'une station
+  function ecLabel(stationId) {
+    var stations = App.state.stations || [];
+    var ecs      = App.state.ecs      || [];
+    var st = stations.find(function (s) { return String(s.id) === String(stationId); });
+    if (!st) return '?';
+    var ec = ecs.find(function (e) { return String(e.id) === String(st.ec_id); });
+    return ec ? ec.nom : String(st.ec_id);
+  }
+
+  function ecId(stationId) {
+    var stations = App.state.stations || [];
+    var st = stations.find(function (s) { return String(s.id) === String(stationId); });
+    return st ? String(st.ec_id) : '';
+  }
+
+  function ecColor(stationId) {
+    var stations = App.state.stations || [];
+    var ecs      = App.state.ecs      || [];
+    var st = stations.find(function (s) { return String(s.id) === String(stationId); });
+    if (!st) return '#64748b';
+    var ec = ecs.find(function (e) { return String(e.id) === String(st.ec_id); });
+    return (ec && ec.couleur) ? ec.couleur : '#64748b';
+  }
+
+  function ecOrdre(stationId) {
+    var stations = App.state.stations || [];
+    var ecs      = App.state.ecs      || [];
+    var st = stations.find(function (s) { return String(s.id) === String(stationId); });
+    if (!st) return 9999;
+    var ec = ecs.find(function (e) { return String(e.id) === String(st.ec_id); });
+    return ec ? (parseInt(ec.ordre) || 0) : 0;
+  }
+
+  // ─── Point d'entrée ──────────────────────────────────────
+
+  function render(container) {
+    _container  = container;
+    _detailMsn  = null;
+    renderList();
+  }
+
+  // ─── VUE LISTE MSN ───────────────────────────────────────
+
+  function renderList() {
+    var uapLabel = App.getActiveUapLabel ? App.getActiveUapLabel() : null;
+    _container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Planning MSN</div>' +
+          '<div class="page-subtitle">' + (uapLabel ? 'Vue · ' + esc(uapLabel) : 'Suivi de l\'avancement par appareil') + '</div>' +
+        '</div>' +
+        '<div class="page-actions">' +
+          (canEdit()
+            ? '<button class="btn btn-primary btn-sm" id="plan-new-msn-btn">' +
+                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
+                'Nouveau MSN' +
+              '</button>'
+            : '') +
+          '<button class="btn btn-ghost btn-sm" id="plan-refresh-btn">' +
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>' +
+            'Rafraîchir' +
+          '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="plan-list-body">' +
+        '<div class="flex-center" style="padding:48px;"><div class="spinner"></div></div>' +
+      '</div>';
+
+    // Bouton nouveau MSN
+    var newBtn = document.getElementById('plan-new-msn-btn');
+    if (newBtn) newBtn.addEventListener('click', openNewMsnModal);
+
+    // Refresh
+    document.getElementById('plan-refresh-btn').addEventListener('click', function () {
+      loadMsnList();
+    });
+
+    loadMsnList();
+  }
+
+  function loadMsnList() {
+    var body = document.getElementById('plan-list-body');
+    if (!body) return;
+    body.innerHTML = '<div class="flex-center" style="padding:48px;"><div class="spinner"></div></div>';
+
+    App.call('getMSNList', App.activeUap || null, function (data) {
+      if (!document.getElementById('plan-list-body')) return;
+      _msns = data || [];
+      // Si on arrive depuis le dashboard avec un MSN à ouvrir directement
+      if (App._pendingMsn) {
+        var targetId = App._pendingMsn;
+        App._pendingMsn = null;
+        var msn = _msns.find(function (m) { return String(m.id) === String(targetId); });
+        if (msn) { openDetail(msn); return; }
+      }
+      renderMsnTable();
+    });
+  }
+
+  function renderMsnTable() {
+    var body = document.getElementById('plan-list-body');
+    if (!body) return;
+
+    // Filtre compagnie
+    var companies = [];
+    _msns.forEach(function(m) { if (m.compagnie && companies.indexOf(m.compagnie)===-1) companies.push(m.compagnie); });
+    companies.sort();
+    var compOpts = '<option value="">Toutes compagnies</option>' +
+      companies.map(function(c) {
+        return '<option value="' + esc(c) + '"' + (_filterCompagnie===c?' selected':'') + '>' + esc(c) + '</option>';
+      }).join('');
+    var msnsFiltered = _filterCompagnie ? _msns.filter(function(m){ return m.compagnie === _filterCompagnie; }) : _msns;
+
+    if (!_msns.length) {
+      body.innerHTML =
+        '<div class="card">' +
+          '<div class="empty-state">' +
+            '<div class="empty-state-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></div>' +
+            '<div class="empty-state-message">Aucun MSN enregistré</div>' +
+            '<div class="empty-state-sub">Créez le premier MSN avec le bouton ci-dessus.</div>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+
+    var today = isoDate(new Date());
+
+    var rows = '';
+    msnsFiltered.forEach(function (msn) {
+      var statut    = msn.statut || 'planifié';
+      var pct       = msn.avancement_pct != null ? msn.avancement_pct : 0;
+      var barColor  = statut === 'terminé' ? 'success' : statut === 'bloqué' ? 'danger' : '';
+
+      var retardJ   = null;
+      if (msn.date_livraison_prev && statut !== 'terminé') {
+        retardJ = diffDays(msn.date_livraison_prev, today);
+      }
+
+      var retardHtml = '';
+      if (retardJ == null) {
+        retardHtml = '<span style="color:var(--muted);">—</span>';
+      } else if (retardJ > 0) {
+        retardHtml = '<span style="color:var(--danger);font-weight:600;">+' + retardJ + 'j</span>';
+      } else {
+        retardHtml = '<span style="color:var(--success);">' + retardJ + 'j</span>';
+      }
+
+      rows +=
+        '<tr>' +
+          '<td style="font-weight:600;">' + esc(msn.id) + '</td>' +
+          '<td style="font-size:12px;color:var(--muted);">' + esc(msn.compagnie || '—') + '</td>' +
+          '<td>' + statutBadge(statut) + '</td>' +
+          '<td style="min-width:120px;">' +
+            '<div style="display:flex;align-items:center;gap:8px;">' +
+              progressBar(pct, barColor) +
+              '<span style="font-size:11px;color:var(--muted);white-space:nowrap;">' + Math.round(pct) + '%</span>' +
+            '</div>' +
+          '</td>' +
+          '<td style="color:var(--muted);font-size:12px;white-space:nowrap;">' + App.formatDate(msn.date_livraison_prev) + '</td>' +
+          '<td>' + retardHtml + '</td>' +
+          '<td>' +
+            '<div class="table-actions">' +
+              '<button class="btn btn-outline btn-sm plan-detail-btn" data-msn-id="' + esc(msn.id) + '">Voir détail</button>' +
+              (canEdit()
+                ? '<button class="btn btn-ghost btn-sm plan-del-btn" data-msn-id="' + esc(msn.id) + '" style="color:var(--danger);">' +
+                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>' +
+                  '</button>'
+                : '') +
+            '</div>' +
+          '</td>' +
+        '</tr>';
+    });
+
+    body.innerHTML =
+      (companies.length > 0
+        ? '<div style="margin-bottom:12px;display:flex;align-items:center;gap:8px;">' +
+            '<span style="font-size:11px;color:var(--muted);font-weight:600;">COMPAGNIE</span>' +
+            '<select id="plan-filter-comp" style="padding:4px 24px 4px 8px;font-size:12px;width:auto;">' + compOpts + '</select>' +
+          '</div>'
+        : '') +
+      '<div class="table-wrapper">' +
+        '<table class="table">' +
+          '<thead>' +
+            '<tr>' +
+              '<th>MSN</th>' +
+              '<th>Compagnie</th>' +
+              '<th>Statut</th>' +
+              '<th>Avancement</th>' +
+              '<th>Livraison prév.</th>' +
+              '<th>Retard (j)</th>' +
+              '<th>Actions</th>' +
+            '</tr>' +
+          '</thead>' +
+          '<tbody>' + rows + '</tbody>' +
+        '</table>' +
+      '</div>';
+
+    var compFilterEl = document.getElementById('plan-filter-comp');
+    if (compFilterEl) compFilterEl.addEventListener('change', function(){ _filterCompagnie = this.value; renderMsnTable(); });
+
+    // Délégation : bouton détail
+    body.querySelectorAll('.plan-detail-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var msnId = this.getAttribute('data-msn-id');
+        var msn   = _msns.find(function (m) { return String(m.id) === String(msnId); });
+        if (msn) openDetail(msn);
+      });
+    });
+
+    // Délégation : bouton supprimer
+    body.querySelectorAll('.plan-del-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var msnId = this.getAttribute('data-msn-id');
+        var msn   = _msns.find(function (m) { return String(m.id) === String(msnId); });
+        if (!msn) return;
+        UI.confirmDanger('Supprimer le MSN ' + msnId + ' et tout son planning ? Cette action est irréversible.', 'Supprimer').then(function (confirmed) {
+          if (!confirmed) return;
+          App.call('deleteMSN', { id: msnId }, function () {
+            App.toast('MSN supprimé.', 'success');
+            loadMsnList();
+          });
+        });
+      });
+    });
+  }
+
+  // ─── Modal : Nouveau MSN (2 étapes) ──────────────────────
+
+  // Ajoute N jours ouvrés à une date (côté client, pour le preview)
+  function _addWorkingDaysClient(date, days) {
+    var r = new Date(date), added = 0;
+    while (added < days) {
+      r.setDate(r.getDate() + 1);
+      var d = r.getDay();
+      if (d !== 0 && d !== 6) added++;
+    }
+    return r;
+  }
+  function _fmtIso(d) {
+    return d.getFullYear() + '-' + ('0'+(d.getMonth()+1)).slice(-2) + '-' + ('0'+d.getDate()).slice(-2);
+  }
+  function _fmtDisplay(iso) {
+    if (!iso) return '—';
+    var p = iso.split('-');
+    return p[2] + '/' + p[1] + '/' + p[0];
+  }
+
+  // Collecte les EC IDs des UAPs cochés dans le modal
+  function _getSelectedEcIds() {
+    var cbs = document.querySelectorAll('.nmsn-uap-cb:checked');
+    var ecIds = [];
+    cbs.forEach(function(cb) {
+      var uapId = cb.value;
+      var uapEcs = (App.state.uap_ecs && App.state.uap_ecs[uapId]) || [];
+      uapEcs.forEach(function(id) { if (ecIds.indexOf(id) === -1) ecIds.push(id); });
+    });
+    return ecIds;
+  }
+
+  function openNewMsnModal() {
+    var uaps = App.state.uaps || [];
+    var inp = 'padding:5px 8px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;box-sizing:border-box;';
+
+    var uapBlock = '';
+    if (uaps.length) {
+      uapBlock =
+        '<div class="form-group">' +
+          '<label class="form-label">UAP concernés</label>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">' +
+            uaps.map(function(u) {
+              return '<label style="display:flex;align-items:center;gap:5px;font-size:13px;cursor:pointer;padding:4px 10px;border:1px solid var(--border);border-radius:6px;">' +
+                '<input type="checkbox" class="nmsn-uap-cb" value="' + esc(u.id) + '"' + (App.activeUap ? (App.activeUap === u.id ? ' checked' : '') : ' checked') + '> ' + esc(u.nom) +
+              '</label>';
+            }).join('') +
+          '</div>' +
+        '</div>';
+    }
+
+    var step1Body =
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label required">Identifiant MSN</label>' +
+          '<input type="text" id="nmsn-id" placeholder="ex: MSN 710" style="' + inp + '">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label required">Priorité</label>' +
+          '<select id="nmsn-priorite" style="' + inp + '">' +
+            '<option value="haute">Haute</option>' +
+            '<option value="normale" selected>Normale</option>' +
+            '<option value="basse">Basse</option>' +
+          '</select>' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label required">Date d\'entrée</label>' +
+          '<input type="date" id="nmsn-entree" style="' + inp + '">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Date sortie finition prév.</label>' +
+          '<input type="date" id="nmsn-sortie" style="' + inp + '">' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">Date de livraison prév.</label>' +
+        '<input type="date" id="nmsn-livraison" style="' + inp + '">' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label">Compagnie</label>' +
+          '<input type="text" id="nmsn-compagnie" placeholder="ex: Air France" list="nmsn-companies-list" style="' + inp + '">' +
+          '<datalist id="nmsn-companies-list">' +
+            '<option value="Air France"><option value="Japan Airlines"><option value="Emirates">' +
+            '<option value="Lufthansa"><option value="British Airways"><option value="Air Canada">' +
+            '<option value="American Airlines"><option value="Delta Air Lines"><option value="Cathay Pacific">' +
+            '<option value="Singapore Airlines"><option value="Qatar Airways"><option value="KLM">' +
+            '<option value="Turkish Airlines"><option value="Transavia"><option value="Vueling">' +
+          '</datalist>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Commentaire</label>' +
+          '<input type="text" id="nmsn-commentaire" placeholder="Informations complémentaires…" style="' + inp + '">' +
+        '</div>' +
+      '</div>' +
+      uapBlock +
+      '<div class="form-group" style="margin-bottom:0;">' +
+        '<label class="form-label">Planning</label>' +
+        '<div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">' +
+          '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">' +
+            '<input type="radio" name="nmsn-mode" value="auto" checked> ' +
+            '<div><strong>Automatique</strong> — dates calculées selon la charge et les ETP disponibles</div>' +
+          '</label>' +
+          '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">' +
+            '<input type="radio" name="nmsn-mode" value="manuel"> ' +
+            '<div><strong>Manuel</strong> — suggestions pré-remplies, modifiables par station</div>' +
+          '</label>' +
+          '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">' +
+            '<input type="radio" name="nmsn-mode" value="sans"> ' +
+            '<div><strong>Sans planning</strong> — créer le MSN sans générer de planning</div>' +
+          '</label>' +
+        '</div>' +
+      '</div>';
+
+    var step1Footer =
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="nmsn-step1-btn">Créer le MSN →</button>';
+
+    UI.showModal('Nouveau MSN', step1Body, step1Footer, 'md');
+
+    setTimeout(function () {
+      var btn1 = document.getElementById('nmsn-step1-btn');
+      if (!btn1) return;
+
+      btn1.addEventListener('click', function () {
+        var id          = (document.getElementById('nmsn-id').value || '').trim();
+        var entree      = document.getElementById('nmsn-entree').value;
+        var sortie      = document.getElementById('nmsn-sortie').value;
+        var livraison   = document.getElementById('nmsn-livraison').value;
+        var priorite    = document.getElementById('nmsn-priorite').value;
+        var commentaire = (document.getElementById('nmsn-commentaire').value || '').trim();
+        var compagnie   = (document.getElementById('nmsn-compagnie').value || '').trim();
+        var modeEl      = document.querySelector('input[name="nmsn-mode"]:checked');
+        var mode        = modeEl ? modeEl.value : 'auto';
+
+        if (!id)     { App.toast('L\'identifiant MSN est requis.', 'error'); return; }
+        if (!entree) { App.toast('La date d\'entrée est requise.', 'error'); return; }
+
+        var ecIds = _getSelectedEcIds();
+        btn1.disabled = true;
+        btn1.textContent = 'Création…';
+
+        var payload = {
+          id: id,
+          date_entree: entree,
+          date_sortie_finition_prev: sortie,
+          date_livraison_prev: livraison,
+          priorite: priorite,
+          commentaire: commentaire,
+          compagnie: compagnie,
+          uap_id: App.activeUap || ''
+        };
+
+        App.call('saveMSN', payload, function (savedMsn) {
+          var msnId = (savedMsn && savedMsn.id) ? savedMsn.id : id;
+
+          if (mode === 'sans') {
+            UI.hideModal();
+            App.toast('MSN créé.', 'success');
+            loadMsnList();
+          } else if (mode === 'auto') {
+            var genArgs = ecIds.length ? { msnId: msnId, ecIds: ecIds } : msnId;
+            App.call('genererPlanningMSNOptimise', genArgs, function () {
+              UI.hideModal();
+              App.toast('MSN créé et planning optimisé généré.', 'success');
+              loadMsnList();
+            }, function (err) {
+              UI.hideModal();
+              App.toast('MSN créé mais erreur planning : ' + ((err && err.message) || 'inconnue'), 'error');
+              loadMsnList();
+            });
+          } else {
+            // Mode manuel : charger les suggestions puis afficher étape 2
+            _openPlanningManuelStep2(msnId, entree, ecIds);
+          }
+        }, function (err) {
+          btn1.disabled = false;
+          btn1.textContent = 'Créer le MSN →';
+          App.toast('Erreur : ' + ((err && err.message) || 'impossible de créer le MSN'), 'error');
+        });
+      });
+    }, 50);
+  }
+
+  // ─── Étape 2 : planning manuel avec suggestions ───────────
+  function _openPlanningManuelStep2(msnId, dateEntree, ecIds) {
+    // Afficher un spinner pendant le calcul des suggestions
+    document.getElementById('modal-title').textContent = 'Planning — ' + msnId;
+    document.getElementById('modal-body').innerHTML =
+      '<div style="display:flex;justify-content:center;padding:40px;"><div class="spinner"></div></div>';
+    document.getElementById('modal-footer').innerHTML =
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>';
+
+    var callArgs = { msnId: msnId, dateEntree: dateEntree };
+    if (ecIds && ecIds.length) callArgs.ecIds = ecIds;
+
+    App.call('calculerSuggestionsPlanning', callArgs, function (resp) {
+      var suggestions = (resp && resp.suggestions) ? resp.suggestions : [];
+      if (!suggestions.length) {
+        document.getElementById('modal-body').innerHTML =
+          '<div style="padding:24px;color:var(--muted);text-align:center;">Aucune station disponible pour les UAP sélectionnés.</div>';
+        document.getElementById('modal-footer').innerHTML =
+          '<button class="btn btn-ghost" onclick="UI.hideModal()">Fermer</button>';
+        return;
+      }
+
+      // Grouper par EC
+      var ecGroups = {};
+      var ecOrder  = [];
+      suggestions.forEach(function (s) {
+        if (!ecGroups[s.ec_id]) { ecGroups[s.ec_id] = []; ecOrder.push(s.ec_id); }
+        ecGroups[s.ec_id].push(s);
+      });
+
+      var inp2 = 'padding:4px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;font-size:12px;width:108px;box-sizing:border-box;';
+
+      var html =
+        '<div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Vérifiez et ajustez les dates de début si nécessaire. La date de fin est recalculée automatiquement.</div>' +
+        '<div style="overflow-y:auto;max-height:calc(100vh - 340px);">' +
+          '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+            '<thead><tr style="background:var(--surface-2);border-bottom:2px solid var(--border);">' +
+              '<th style="padding:6px 8px;text-align:left;">Station</th>' +
+              '<th style="padding:6px 8px;text-align:center;">J.ouvrés</th>' +
+              '<th style="padding:6px 8px;text-align:center;">Date début</th>' +
+              '<th style="padding:6px 8px;text-align:center;color:var(--muted);">Date fin (calc.)</th>' +
+            '</tr></thead>' +
+            '<tbody>';
+
+      ecOrder.forEach(function (ecId) {
+        var group = ecGroups[ecId];
+        var ecNom = group[0].ec_nom || ecId;
+        html += '<tr style="background:var(--surface-2);"><td colspan="4" style="padding:5px 8px;font-weight:700;font-size:11px;letter-spacing:.4px;color:var(--muted);">' +
+          '<span style="display:inline-block;padding:2px 7px;border-radius:4px;background:var(--accent);color:#fff;font-size:10px;margin-right:5px;">' + esc(ecId) + '</span>' + esc(ecNom) +
+        '</td></tr>';
+        group.forEach(function (s) {
+          html +=
+            '<tr data-sid="' + esc(s.station_id) + '" data-jours="' + s.jours_ouvres + '" style="border-bottom:1px solid var(--border);">' +
+              '<td style="padding:5px 8px;font-weight:500;">' + esc(s.station_id) + '</td>' +
+              '<td style="padding:5px 8px;text-align:center;color:var(--muted);">' + s.jours_ouvres + 'j</td>' +
+              '<td style="padding:4px 8px;text-align:center;">' +
+                '<input type="date" class="nmsn-date-debut" data-sid="' + esc(s.station_id) + '" value="' + esc(s.date_debut_ppr || s.date_debut_prev) + '" style="' + inp2 + '">' +
+              '</td>' +
+              '<td class="nmsn-date-fin-cell" style="padding:5px 8px;text-align:center;color:var(--muted);" data-sid="' + esc(s.station_id) + '">' +
+                esc(_fmtDisplay(s.date_fin_ppr || s.date_fin_prev)) +
+              '</td>' +
+            '</tr>';
+        });
+      });
+
+      html += '</tbody></table></div>';
+      document.getElementById('modal-body').innerHTML = html;
+      document.getElementById('modal-footer').innerHTML =
+        '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+        '<button class="btn btn-primary" id="nmsn-confirm-btn">Confirmer le planning</button>';
+
+      // Recalculer date fin quand date début change
+      document.getElementById('modal-body').addEventListener('change', function (e) {
+        if (!e.target.classList.contains('nmsn-date-debut')) return;
+        var sid   = e.target.getAttribute('data-sid');
+        var jours = parseInt(document.querySelector('tr[data-sid="' + sid + '"]').getAttribute('data-jours'), 10) || 1;
+        var val   = e.target.value;
+        var fin   = val ? _fmtIso(_addWorkingDaysClient(new Date(val + 'T12:00:00'), jours)) : '';
+        var finCell = document.querySelector('.nmsn-date-fin-cell[data-sid="' + sid + '"]');
+        if (finCell) finCell.textContent = _fmtDisplay(fin);
+        finCell.setAttribute('data-fin', fin);
+      });
+
+      document.getElementById('nmsn-confirm-btn').addEventListener('click', function () {
+        var lignes = [];
+        document.querySelectorAll('.nmsn-date-debut').forEach(function (inp) {
+          var sid     = inp.getAttribute('data-sid');
+          var debut   = inp.value;
+          if (!debut) return;
+          var jours   = parseInt(document.querySelector('tr[data-sid="' + sid + '"]').getAttribute('data-jours'), 10) || 1;
+          var finCell = document.querySelector('.nmsn-date-fin-cell[data-sid="' + sid + '"]');
+          var fin     = (finCell && finCell.getAttribute('data-fin')) || _fmtIso(_addWorkingDaysClient(new Date(debut + 'T12:00:00'), jours));
+          lignes.push({ station_id: sid, date_debut_ppr: debut, date_fin_ppr: fin });
+        });
+        if (!lignes.length) { App.toast('Aucune date renseignée.', 'error'); return; }
+
+        var btn2 = document.getElementById('nmsn-confirm-btn');
+        btn2.disabled = true; btn2.textContent = 'Enregistrement…';
+        App.call('savePlanningManuel', { msnId: msnId, lignes: lignes }, function () {
+          UI.hideModal();
+          App.toast('MSN créé et planning configuré.', 'success');
+          loadMsnList();
+        }, function (err) {
+          App.toast('Erreur : ' + ((err && err.message) || 'inconnue'), 'error');
+          btn2.disabled = false; btn2.textContent = 'Confirmer le planning';
+        });
+      });
+
+    }, function (err) {
+      document.getElementById('modal-body').innerHTML =
+        '<div style="padding:24px;color:var(--danger);">Erreur calcul suggestions : ' + esc((err && err.message) || String(err)) + '</div>';
+    });
+  }
+
+  // ─── Ajustement hauteur viewport (détail MSN) ────────────
+
+  function _fitDetailLayout() {
+    var grid = document.getElementById('plan-detail-grid');
+    var body = document.getElementById('plan-detail-body');
+    var inc  = document.getElementById('plan-detail-incidents');
+    if (!grid || !body || !inc) return;
+    var top = grid.getBoundingClientRect().top;
+    var h   = Math.max(200, window.innerHeight - top - 16);
+    grid.style.height = h + 'px';
+  }
+
+  // ─── VUE DÉTAIL MSN ──────────────────────────────────────
+
+  function openDetail(msn) {
+    _detailMsn = msn;
+    _container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<button class="btn btn-ghost btn-sm" id="plan-back-btn">' +
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>' +
+            'Retour' +
+          '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="plan-detail-header"></div>' +
+      '<div id="plan-detail-grid" style="display:grid;grid-template-columns:1fr 340px;gap:16px;">' +
+        '<div id="plan-detail-body" style="overflow-y:auto;min-height:0;">' +
+          '<div class="flex-center" style="padding:48px;"><div class="spinner"></div></div>' +
+        '</div>' +
+        '<div id="plan-detail-incidents" style="overflow-y:auto;min-height:0;">' +
+          '<div class="flex-center" style="padding:48px;"><div class="spinner"></div></div>' +
+        '</div>' +
+      '</div>';
+
+    setTimeout(_fitDetailLayout, 80);
+    window._planResizeHandler = function () { _fitDetailLayout(); };
+    window.addEventListener('resize', window._planResizeHandler);
+
+    document.getElementById('plan-back-btn').addEventListener('click', function () {
+      if (window._planResizeHandler) {
+        window.removeEventListener('resize', window._planResizeHandler);
+        window._planResizeHandler = null;
+      }
+      _detailMsn   = null;
+      _simMode     = false;
+      _simData     = [];
+      _simOriginal = [];
+      renderList();
+    });
+
+    renderDetailHeader(msn);
+    loadDetailPlanning(msn);
+    loadDetailIncidents(msn);
+  }
+
+  function renderDetailHeader(msn) {
+    var el = document.getElementById('plan-detail-header');
+    if (!el) return;
+
+    var statut  = msn.statut || 'planifié';
+    var pct     = msn.avancement_pct != null ? msn.avancement_pct : 0;
+    var barColor = statut === 'terminé' ? 'success' : statut === 'bloqué' ? 'danger' : '';
+
+    el.innerHTML =
+      '<div class="card" style="margin-bottom:20px;">' +
+        '<div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px;">' +
+          '<div>' +
+            '<div style="display:flex;align-items:center;gap:10px;">' +
+              '<div style="font-size:22px;font-weight:700;letter-spacing:-.5px;">' + esc(msn.id) + '</div>' +
+              '<div id="plan-delta-badge"></div>' +
+            '</div>' +
+            '<div style="display:flex;align-items:center;gap:8px;margin-top:6px;">' +
+              statutBadge(statut) +
+              prioriteBadge(msn.priorite) +
+              (msn.compagnie ? '<span style="font-size:12px;color:var(--muted);">' + esc(msn.compagnie) + '</span>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:12px;">' +
+            '<div style="display:grid;grid-template-columns:repeat(3,auto);gap:16px 24px;text-align:right;">' +
+              infoItem('Entrée',    App.formatDate(msn.date_entree)) +
+              infoItem('Sortie prév.', App.formatDate(msn.date_sortie_finition_prev)) +
+              infoItem('Livraison prév.', App.formatDate(msn.date_livraison_prev)) +
+            '</div>' +
+            '<button id="btn-sim-toggle" class="btn btn-ghost btn-sm" style="' + (_simMode ? 'background:var(--warning)22;border-color:var(--warning);color:var(--warning);' : '') + '">' +
+              '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>' +
+              ' ' + (_simMode ? 'Annuler simulation' : 'Simuler') +
+            '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div style="margin-top:16px;">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+            '<span style="font-size:12px;color:var(--muted);">Avancement global</span>' +
+            '<span style="font-size:12px;font-weight:600;">' + Math.round(pct) + '%</span>' +
+          '</div>' +
+          '<div class="progress">' +
+            '<div class="progress-bar ' + barColor + '" style="width:' + Math.round(pct) + '%;"></div>' +
+          '</div>' +
+        '</div>' +
+        (msn.commentaire ? '<div style="margin-top:12px;font-size:13px;color:var(--muted);">' + esc(msn.commentaire) + '</div>' : '') +
+      '</div>';
+
+    // Listener bouton simulation
+    var simBtn = document.getElementById('btn-sim-toggle');
+    if (simBtn) simBtn.addEventListener('click', function() {
+      _simMode = !_simMode;
+      if (_simMode) {
+        // Snapshot des lignes actuelles
+        _simOriginal = _detailLines.map(function(l){ return Object.assign({}, l); });
+        _simData     = _detailLines.map(function(l){ return Object.assign({}, l); });
+      } else {
+        _simData     = [];
+        _simOriginal = [];
+      }
+      renderDetailHeader(msn);
+      renderDetailTable(_simMode ? _simData : _detailLines);
+    });
+  }
+
+  function infoItem(label, value) {
+    return (
+      '<div>' +
+        '<div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.5px;">' + esc(label) + '</div>' +
+        '<div style="font-size:13px;font-weight:500;margin-top:2px;">' + esc(value) + '</div>' +
+      '</div>'
+    );
+  }
+
+  // ─── Incidents du MSN ─────────────────────────────────────
+
+  function loadDetailIncidents(msn) {
+    App.call('getIncidents', { msn_id: msn.id }, function (incidents) {
+      renderDetailIncidents(incidents || []);
+    });
+  }
+
+  function formatHDuration(h) {
+    h = Math.max(0, parseFloat(h) || 0);
+    var totalMin = Math.round(h * 60);
+    var jours    = Math.floor(totalMin / 480);          // 8h = 480 min par jour ouvré
+    var heures   = Math.floor((totalMin % 480) / 60);
+    var min      = totalMin % 60;
+    var parts    = [];
+    if (jours  > 0) parts.push(jours  + ' j');
+    if (heures > 0) parts.push(heures + ' h');
+    if (min    > 0) parts.push(min    + ' min');
+    return parts.length ? parts.join(' ') : '0 min';
+  }
+
+  function renderDetailIncidents(incidents) {
+    var el = document.getElementById('plan-detail-incidents');
+    if (!el) return;
+
+    // Tri : actifs (ouvert/en_cours) en premier, puis par priorité
+    var prioOrder   = { critique: 0, haute: 1, moyenne: 2, basse: 3 };
+    var statutOrder = { ouvert: 0, en_cours: 1, résolu: 2 };
+    var sorted = incidents.slice().sort(function (a, b) {
+      var sa = statutOrder[a.statut] !== undefined ? statutOrder[a.statut] : 3;
+      var sb = statutOrder[b.statut] !== undefined ? statutOrder[b.statut] : 3;
+      if (sa !== sb) return sa - sb;
+      var pa = prioOrder[a.priorite] !== undefined ? prioOrder[a.priorite] : 4;
+      var pb = prioOrder[b.priorite] !== undefined ? prioOrder[b.priorite] : 4;
+      return pa - pb;
+    });
+
+    var prioriteClass = { critique: 'badge-danger', haute: 'badge-warning', moyenne: 'badge-info', basse: 'badge-muted' };
+    var statutClass   = { ouvert: 'badge-danger', en_cours: 'badge-warning', résolu: 'badge-success' };
+    var actifCount = sorted.filter(function (i) { return i.statut === 'ouvert' || i.statut === 'en_cours'; }).length;
+
+    // Total impact
+    var totalH = sorted.reduce(function (acc, i) { return acc + (parseFloat(i.impact_h) || 0); }, 0);
+
+    // % impact sur le MSN (basé sur écart jours ouvrés × 8h)
+    var msnDays = _detailMsn ? diffDays(_detailMsn.date_entree, _detailMsn.date_livraison_prev) : null;
+    var msnTotalH = (msnDays && msnDays > 0) ? msnDays * 8 : 0;
+    var impactPct = (msnTotalH > 0 && totalH > 0) ? Math.round(totalH / msnTotalH * 1000) / 10 : null;
+
+    var badgeCount = actifCount > 0
+      ? '<span class="badge badge-danger">' + actifCount + ' actif' + (actifCount > 1 ? 's' : '') + '</span>'
+      : '<span class="badge badge-success">OK</span>';
+
+    var incItems = '';
+    if (!sorted.length) {
+      incItems =
+        '<div style="text-align:center;padding:32px 16px;color:var(--muted);">' +
+          '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:.4;display:block;margin:0 auto 8px;"><polyline points="20 6 9 17 4 12"/></svg>' +
+          '<div style="font-size:12px;">Aucun incident</div>' +
+        '</div>';
+    } else {
+      incItems = sorted.map(function (inc) {
+        var isActif = inc.statut === 'ouvert' || inc.statut === 'en_cours';
+        return (
+          '<div style="padding:10px 14px;border-bottom:1px solid var(--border);' + (isActif ? 'border-left:3px solid var(--danger);' : 'border-left:3px solid transparent;') + '">' +
+            '<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">' +
+              '<span class="badge ' + (prioriteClass[inc.priorite] || 'badge-muted') + '" style="font-size:10px;">' + esc(inc.priorite || '—') + '</span>' +
+              '<span class="badge ' + (statutClass[inc.statut] || 'badge-muted') + '" style="font-size:10px;">' + esc(inc.statut || '—') + '</span>' +
+              '<code style="font-size:10px;color:var(--muted);margin-left:auto;">' + esc(inc.station_id || '—') + '</code>' +
+            '</div>' +
+            '<div style="font-size:12px;color:var(--text);margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;" title="' + esc(inc.description) + '">' + esc((inc.description || '').substring(0, 60)) + (inc.description && inc.description.length > 60 ? '…' : '') + '</div>' +
+            '<div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;">' +
+              '<span>' + App.formatDate(inc.date) + '</span>' +
+              '<span style="font-weight:600;">' + (inc.impact_h ? inc.impact_h + ' h' : '—') + '</span>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+
+    // Footer total
+    var footerHtml = '';
+    if (totalH > 0) {
+      footerHtml =
+        '<div style="padding:10px 14px;background:var(--surface-2);border-top:2px solid var(--border);">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
+            '<span style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.4px;">Impact total</span>' +
+            '<span style="font-size:12px;font-weight:700;color:var(--danger);">' + formatHDuration(totalH) + '</span>' +
+          '</div>' +
+          (impactPct !== null
+            ? '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+                '<span style="font-size:11px;color:var(--muted);">Soit ' + totalH + ' h / ' + msnDays + ' j prévus</span>' +
+                '<span style="font-size:12px;font-weight:700;color:' + (impactPct > 5 ? 'var(--danger)' : impactPct > 2 ? 'var(--warning)' : 'var(--muted)') + ';">' + impactPct + '% du MSN</span>' +
+              '</div>'
+            : '') +
+        '</div>';
+    }
+
+    el.innerHTML =
+      '<div class="card" style="padding:0;overflow:hidden;">' +
+        '<div class="card-header" style="padding:12px 14px;">' +
+          '<div>' +
+            '<div class="card-title" style="font-size:13px;">Incidents</div>' +
+          '</div>' +
+          badgeCount +
+        '</div>' +
+        '<div>' + incItems + '</div>' +
+        footerHtml +
+      '</div>';
+  }
+
+  // ─── Chargement du planning détail ───────────────────────
+
+  function loadDetailPlanning(msn) {
+    var body = document.getElementById('plan-detail-body');
+    if (!body) return;
+    body.innerHTML = '<div class="flex-center" style="padding:48px;"><div class="spinner"></div></div>';
+
+    // Sortir du mode simulation lors d'un rechargement réel
+    if (_simMode) {
+      _simMode     = false;
+      _simData     = [];
+      _simOriginal = [];
+      renderDetailHeader(msn);
+    }
+
+    var planFilters = { msn_id: msn.id, uap_id: App.activeUap || null };
+    App.call('getPlanning', planFilters, function (lines) {
+      if (!document.getElementById('plan-detail-body')) return;
+      _detailLines = lines || [];
+      renderDetailTable(_detailLines);
+    });
+  }
+
+  // ─── Tableau des stations du MSN ─────────────────────────
+
+  function renderDetailTable(lines) {
+    var body = document.getElementById('plan-detail-body');
+    if (!body) return;
+
+    if (!lines.length) {
+      body.innerHTML =
+        '<div class="card">' +
+          '<div class="empty-state">' +
+            '<div class="empty-state-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg></div>' +
+            '<div class="empty-state-message">Aucune ligne de planning</div>' +
+            '<div class="empty-state-sub">Générez un planning depuis la fiche MSN ou configurez les stations.</div>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+
+    // Trier les lignes par EC ordre puis station_id
+    lines.sort(function (a, b) {
+      var oa = ecOrdre(a.station_id) * 10000 + (parseInt(a.station_id) || 0);
+      var ob = ecOrdre(b.station_id) * 10000 + (parseInt(b.station_id) || 0);
+      return oa - ob;
+    });
+
+    // Regrouper par EC
+    var groups    = [];
+    var currentEc = null;
+    lines.forEach(function (l) {
+      var ec = ecId(l.station_id);
+      if (ec !== currentEc) {
+        currentEc = ec;
+        groups.push({ ecId: ec, ecLabel: ecLabel(l.station_id), color: ecColor(l.station_id), rows: [] });
+      }
+      groups[groups.length - 1].rows.push(l);
+    });
+
+    if (!_simMode) _detailLines = lines;
+
+    var tableRows = '';
+    groups.forEach(function (group) {
+      // Séparateur EC
+      tableRows +=
+        '<tr>' +
+          '<td colspan="10" style="' +
+            'background:var(--surface-2);padding:4px 12px;' +
+            'font-size:11px;font-weight:700;color:var(--muted);' +
+            'text-transform:uppercase;letter-spacing:.5px;' +
+            'border-top:2px solid var(--border);border-bottom:1px solid var(--border);">' +
+            '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + esc(group.color) + ';margin-right:8px;"></span>' +
+            esc(group.ecLabel) +
+          '</td>' +
+        '</tr>';
+
+      group.rows.forEach(function (line) {
+        tableRows += renderDetailRow(line);
+      });
+    });
+
+    // Bannière simulation
+    var simBanner = '';
+    if (_simMode) {
+      var changed = _simData.filter(function(l, i) {
+        var orig = _simOriginal[i];
+        return orig && ((l.date_debut_ppr||l.date_debut_prev) !== (orig.date_debut_ppr||orig.date_debut_prev) || (l.date_fin_ppr||l.date_fin_prev) !== (orig.date_fin_ppr||orig.date_fin_prev));
+      }).length;
+      simBanner =
+        '<div style="background:var(--warning)1a;border-bottom:2px solid var(--warning);padding:8px 16px;display:flex;align-items:center;gap:10px;font-size:12px;">' +
+          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--warning)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>' +
+          '<span style="color:var(--warning);font-weight:600;">MODE SIMULATION</span>' +
+          '<span style="color:var(--muted);">' + (changed > 0 ? changed + ' ligne(s) modifiée(s) — ' : '') + 'Aucune donnée ne sera sauvegardée.</span>' +
+        '</div>';
+    }
+
+    body.innerHTML =
+      '<div class="card" style="padding:0;overflow:hidden;">' +
+        simBanner +
+        '<div class="card-header" style="padding:12px 16px;">' +
+          '<div class="card-title">Stations</div>' +
+          '<span class="badge badge-muted">' + lines.length + ' étapes</span>' +
+        '</div>' +
+        '<div class="table-wrapper" style="border:none;border-radius:0;margin:0;">' +
+          '<table class="table" id="plan-detail-table" style="font-size:11px;">' +
+            '<thead>' +
+              '<tr>' +
+                '<th style="padding:5px 8px;">Station</th>' +
+                '<th style="padding:5px 6px;white-space:nowrap;color:var(--muted);">PPA dbt</th>' +
+                '<th style="padding:5px 6px;white-space:nowrap;color:var(--muted);">PPA fin</th>' +
+                '<th style="padding:5px 6px;white-space:nowrap;">PPR dbt</th>' +
+                '<th style="padding:5px 6px;white-space:nowrap;">PPR fin</th>' +
+                '<th style="padding:5px 6px;white-space:nowrap;">Dbt réel</th>' +
+                '<th style="padding:5px 6px;white-space:nowrap;">Fin réelle</th>' +
+                '<th style="padding:5px 6px;white-space:nowrap;">Écart</th>' +
+                '<th style="padding:5px 6px;">Statut</th>' +
+                '<th style="padding:5px 6px;">Actions</th>' +
+              '</tr>' +
+            '</thead>' +
+            '<tbody>' + tableRows + '</tbody>' +
+          '</table>' +
+        '</div>' +
+      '</div>';
+
+    // Délégation des actions
+    var table = document.getElementById('plan-detail-table');
+    if (table) attachDetailTableListeners(table, lines);
+
+    // Delta cumulé MSN (Σ fin_réelle - fin_prév sur les stations terminées)
+    var deltaBadgeEl = document.getElementById('plan-delta-badge');
+    if (deltaBadgeEl) {
+      var cumulD = 0;
+      lines.forEach(function(l) {
+        var fp = l.date_fin_ppr || l.date_fin_prev;
+        if (fp && l.date_fin_reelle) {
+          cumulD += Math.round((new Date(l.date_fin_reelle) - new Date(fp)) / 86400000);
+        }
+      });
+      if (cumulD > 0) {
+        deltaBadgeEl.innerHTML = '<span style="font-size:11px;background:#ef444422;color:#ef4444;padding:2px 8px;border-radius:4px;border:1px solid #ef444444;font-weight:700;">Σ +' + cumulD + 'j</span>';
+      } else if (cumulD < 0) {
+        deltaBadgeEl.innerHTML = '<span style="font-size:11px;background:#22c55e22;color:#22c55e;padding:2px 8px;border-radius:4px;border:1px solid #22c55e44;font-weight:700;">Σ ' + cumulD + 'j</span>';
+      } else {
+        deltaBadgeEl.innerHTML = '';
+      }
+    }
+  }
+
+  function deltasCell(line) {
+    var parts = [];
+
+    var pprDeb = line.date_debut_ppr || line.date_debut_prev;
+    var pprFin = line.date_fin_ppr   || line.date_fin_prev;
+
+    // Δ début = date_debut_reelle - date_debut_ppr
+    if (line.date_debut_reelle && pprDeb) {
+      var dd = Math.round((new Date(line.date_debut_reelle) - new Date(pprDeb)) / 86400000);
+      if (dd > 0)       parts.push('<span style="color:var(--danger);font-size:10px;">Dbt +' + dd + 'j</span>');
+      else if (dd < 0)  parts.push('<span style="color:var(--success);font-size:10px;">Dbt ' + dd + 'j</span>');
+      else              parts.push('<span style="color:var(--muted);font-size:10px;">Dbt ±0</span>');
+    }
+
+    // Δ fin = date_fin_reelle - date_fin_ppr (seulement si terminé)
+    if (line.date_fin_reelle && pprFin) {
+      var df = Math.round((new Date(line.date_fin_reelle) - new Date(pprFin)) / 86400000);
+      if (df > 0)       parts.push('<span style="color:var(--danger);font-size:10px;">Fin +' + df + 'j</span>');
+      else if (df < 0)  parts.push('<span style="color:var(--success);font-size:10px;">Fin ' + df + 'j</span>');
+      else              parts.push('<span style="color:var(--muted);font-size:10px;">Fin ±0</span>');
+
+    } else if (line.statut === 'en_cours' && pprFin) {
+      // Station en cours : retard potentiel = aujourd'hui - date_fin_ppr si dépassée
+      var now = new Date(); now.setHours(0,0,0,0);
+      var overdue = Math.round((now - new Date(pprFin)) / 86400000);
+      if (overdue > 0) parts.push('<span style="color:var(--warning);font-size:10px;">+' + overdue + 'j</span>');
+    }
+
+    if (!parts.length) return '<span style="color:var(--muted);">—</span>';
+    return '<div style="display:flex;flex-direction:column;gap:2px;line-height:1.2;">' + parts.join('') + '</div>';
+  }
+
+  function renderDetailRow(line) {
+    var statut = line.statut || 'planifié';
+
+    // Détecter si cette ligne est modifiée en simulation
+    var isSimChanged = false;
+    if (_simMode) {
+      var orig = _simOriginal.find(function(l){ return String(l.id)===String(line.id); });
+      if (orig && (isoDate(line.date_debut_ppr || line.date_debut_prev) !== isoDate(orig.date_debut_ppr || orig.date_debut_prev) || isoDate(line.date_fin_ppr || line.date_fin_prev) !== isoDate(orig.date_fin_ppr || orig.date_fin_prev))) {
+        isSimChanged = true;
+      }
+    }
+    var rowBg = isSimChanged ? 'background:var(--warning)11;' : '';
+
+    var actionBtns = '';
+    if (!_simMode) {
+      if (statut === 'planifié' && canEdit()) {
+        actionBtns += '<button class="btn btn-outline btn-sm detail-action-btn" data-action="debut" data-id="' + esc(line.id) + '">Saisir début</button>';
+      }
+      if (statut === 'en_cours' && canValidate()) {
+        actionBtns += '<button class="btn btn-success btn-sm detail-action-btn" data-action="valider" data-id="' + esc(line.id) + '">Valider</button>';
+      }
+      if (statut === 'en_cours') {
+        actionBtns += '<button class="btn btn-ghost btn-sm detail-action-btn" style="color:var(--danger);" data-action="bloquer" data-id="' + esc(line.id) + '">Bloquer</button>';
+      }
+      if (statut === 'bloqué') {
+        actionBtns += '<button class="btn btn-warning btn-sm detail-action-btn" data-action="debloquer" data-id="' + esc(line.id) + '">Débloquer</button>';
+      }
+    }
+
+    var notesRow = '';
+    if (line.notes && String(line.notes).trim()) {
+      notesRow = '<tr><td colspan="10" style="padding:1px 8px 5px 22px;font-size:10px;color:var(--muted);border-top:none;">↳ <em>' + esc(line.notes) + '</em></td></tr>';
+    }
+
+    // En mode simulation : date_debut_ppr et date_fin_ppr sont des inputs
+    var debPrevCell, finPrevCell;
+    if (_simMode) {
+      var origD = _simOriginal.find(function(l){ return String(l.id)===String(line.id); });
+      var origDebStr  = origD ? esc(isoDate(origD.date_debut_ppr || origD.date_debut_prev)) : '';
+      var origFinStr  = origD ? esc(isoDate(origD.date_fin_ppr   || origD.date_fin_prev))   : '';
+      var curDebStr   = esc(isoDate(line.date_debut_ppr || line.date_debut_prev));
+      var curFinStr   = esc(isoDate(line.date_fin_ppr   || line.date_fin_prev));
+      var debChanged  = origDebStr !== curDebStr;
+      var finChanged  = origFinStr !== curFinStr;
+      debPrevCell =
+        '<input type="date" class="sim-date-input" data-field="date_debut_ppr" data-id="' + esc(line.id) + '" value="' + curDebStr + '"' +
+        ' style="padding:2px 3px;font-size:10px;background:var(--bg);color:' + (debChanged?'var(--warning)':'var(--muted)') + ';border:1px solid ' + (debChanged?'var(--warning)':'var(--border)') + ';border-radius:4px;width:100px;">';
+      finPrevCell =
+        '<input type="date" class="sim-date-input" data-field="date_fin_ppr" data-id="' + esc(line.id) + '" value="' + curFinStr + '"' +
+        ' style="padding:2px 3px;font-size:10px;background:var(--bg);color:' + (finChanged?'var(--warning)':'var(--muted)') + ';border:1px solid ' + (finChanged?'var(--warning)':'var(--border)') + ';border-radius:4px;width:100px;">';
+    } else {
+      debPrevCell =
+        '<div style="display:flex;flex-direction:column;gap:1px;">' +
+          '<span style="color:var(--muted);">' + App.formatDate(line.date_debut_ppr || line.date_debut_prev) + '</span>' +
+          '<input type="time" class="ppr-time-input" data-id="' + esc(line.id) + '" data-field="heure_debut_ppr" value="' + esc(line.heure_debut_ppr || '') + '" style="padding:1px 2px;font-size:9px;background:transparent;color:var(--muted);border:1px solid transparent;border-radius:4px;width:80px;" title="Heure PPR début">' +
+        '</div>';
+      finPrevCell =
+        '<div style="display:flex;flex-direction:column;gap:1px;">' +
+          '<span style="color:var(--muted);">' + App.formatDate(line.date_fin_ppr || line.date_fin_prev) + '</span>' +
+          '<input type="time" class="ppr-time-input" data-id="' + esc(line.id) + '" data-field="heure_fin_ppr" value="' + esc(line.heure_fin_ppr || '') + '" style="padding:1px 2px;font-size:9px;background:transparent;color:var(--muted);border:1px solid transparent;border-radius:4px;width:80px;" title="Heure PPR fin">' +
+        '</div>';
+    }
+
+    var incImpactBadge = (line.impact_h_incidents && line.impact_h_incidents > 0)
+      ? '<span style="font-size:9px;background:#ef444422;color:#ef4444;padding:1px 4px;border-radius:3px;font-weight:700;border:1px solid #ef444444;margin-left:5px;" title="Impact incidents actifs">⚠ +' + line.impact_h_incidents + 'h</span>'
+      : '';
+    var tsImpactBadge = (line.impact_h_ts && line.impact_h_ts > 0)
+      ? '<span style="font-size:9px;background:#8b5cf622;color:#8b5cf6;padding:1px 4px;border-radius:3px;font-weight:700;border:1px solid #8b5cf644;margin-left:4px;" title="Impact TS actifs">TS +' + line.impact_h_ts + 'h</span>'
+      : '';
+
+    return (
+      '<tr data-line-id="' + esc(line.id) + '" style="' + rowBg + '">' +
+        '<td style="font-weight:600;white-space:nowrap;padding:4px 8px;">' + esc(stationLabel(line.station_id)) + incImpactBadge + tsImpactBadge + '</td>' +
+        '<td style="white-space:nowrap;padding:3px 4px;">' +
+          '<input type="date" class="ppa-input" data-id="' + esc(line.id) + '" data-field="date_debut_ppa" value="' + esc(line.date_debut_ppa ? isoDate(line.date_debut_ppa) : '') + '" style="display:block;padding:2px 3px;font-size:10px;background:transparent;color:var(--muted);border:1px solid transparent;border-radius:4px;width:100px;cursor:pointer;" title="PPA début date">' +
+          '<input type="time" class="ppa-time-input" data-id="' + esc(line.id) + '" data-field="heure_debut_ppa" value="' + esc(line.heure_debut_ppa || '') + '" style="display:block;padding:1px 2px;font-size:9px;background:transparent;color:var(--muted);border:1px solid transparent;border-radius:4px;width:80px;cursor:pointer;margin-top:1px;" title="PPA début heure">' +
+        '</td>' +
+        '<td style="white-space:nowrap;padding:3px 4px;">' +
+          '<input type="date" class="ppa-input" data-id="' + esc(line.id) + '" data-field="date_fin_ppa" value="' + esc(line.date_fin_ppa ? isoDate(line.date_fin_ppa) : '') + '" style="display:block;padding:2px 3px;font-size:10px;background:transparent;color:var(--muted);border:1px solid transparent;border-radius:4px;width:100px;cursor:pointer;" title="PPA fin date">' +
+          '<input type="time" class="ppa-time-input" data-id="' + esc(line.id) + '" data-field="heure_fin_ppa" value="' + esc(line.heure_fin_ppa || '') + '" style="display:block;padding:1px 2px;font-size:9px;background:transparent;color:var(--muted);border:1px solid transparent;border-radius:4px;width:80px;cursor:pointer;margin-top:1px;" title="PPA fin heure">' +
+        '</td>' +
+        '<td style="white-space:nowrap;padding:4px 6px;">' + debPrevCell + '</td>' +
+        '<td style="white-space:nowrap;padding:4px 6px;">' + finPrevCell + '</td>' +
+        '<td style="white-space:nowrap;padding:4px 6px;">' +
+          (line.date_debut_reelle
+            ? App.formatDate(line.date_debut_reelle) + (line.heure_debut_reelle ? ' <span style="font-size:9px;color:var(--muted);">' + esc(line.heure_debut_reelle) + '</span>' : '')
+            : '<span style="color:var(--muted);">—</span>') +
+        '</td>' +
+        '<td style="white-space:nowrap;padding:4px 6px;">' +
+          (line.date_fin_reelle
+            ? App.formatDate(line.date_fin_reelle) + (line.heure_fin_reelle ? ' <span style="font-size:9px;color:var(--muted);">' + esc(line.heure_fin_reelle) + '</span>' : '')
+            : '<span style="color:var(--muted);">—</span>') +
+        '</td>' +
+        '<td style="padding:4px 6px;">' + deltasCell(line) + '</td>' +
+        '<td style="padding:4px 6px;">' + statutBadge(statut) + '</td>' +
+        '<td style="padding:4px 6px;"><div class="table-actions">' + actionBtns + '</div></td>' +
+      '</tr>' + notesRow
+    );
+  }
+
+  function attachDetailTableListeners(table, lines) {
+    table.querySelectorAll('.detail-action-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var action = this.getAttribute('data-action');
+        var lineId = this.getAttribute('data-id');
+        var line   = lines.find(function (l) { return String(l.id) === String(lineId); });
+        if (!line) return;
+
+        if (action === 'debut')     openDebutModal(line, lines);
+        if (action === 'valider')   openValiderModal(line, lines);
+        if (action === 'bloquer')   applyStatut(line, 'bloqué', lines);
+        if (action === 'debloquer') applyStatut(line, 'en_cours', lines);
+      });
+    });
+
+    // Listeners PPA inline edit
+    if (canEdit()) {
+      table.querySelectorAll('.ppa-input').forEach(function(input) {
+        input.addEventListener('focus', function() {
+          this.style.border = '1px solid var(--accent)';
+          this.style.background = 'var(--bg)';
+        });
+        input.addEventListener('blur', function() {
+          var inp = this;
+          inp.style.border = '1px solid transparent';
+          inp.style.background = 'transparent';
+          var lineId  = inp.getAttribute('data-id');
+          var field   = inp.getAttribute('data-field');
+          var newVal  = inp.value || '';
+          var line    = lines.find(function(l){ return String(l.id) === String(lineId); });
+          if (!line) return;
+          if ((line[field] || '') === newVal) return; // pas de changement
+          // Construire payload avec les deux champs PPA (l'un peut avoir changé)
+          var payload = {
+            id: lineId,
+            date_debut_ppa: field === 'date_debut_ppa' ? newVal : (line.date_debut_ppa || ''),
+            date_fin_ppa:   field === 'date_fin_ppa'   ? newVal : (line.date_fin_ppa   || '')
+          };
+          App.call('savePlanningPpa', payload, function() {
+            line[field] = newVal;
+            App.toast('PPA sauvegardé.', 'success');
+          }, function(err) {
+            App.toast((err && err.message) || 'Erreur PPA.', 'error');
+            inp.value = line[field] || '';
+          });
+        });
+      });
+    }
+
+    // Listeners PPR heure inline edit
+    if (canEdit()) {
+      table.querySelectorAll('.ppr-time-input').forEach(function(input) {
+        input.addEventListener('focus', function() {
+          this.style.border = '1px solid var(--accent)';
+          this.style.background = 'var(--bg)';
+        });
+        input.addEventListener('blur', function() {
+          var inp = this;
+          inp.style.border = '1px solid transparent';
+          inp.style.background = 'transparent';
+          var lineId = inp.getAttribute('data-id');
+          var field  = inp.getAttribute('data-field');
+          var newVal = inp.value || '';
+          var line   = lines.find(function(l){ return String(l.id) === String(lineId); });
+          if (!line || (line[field] || '') === newVal) return;
+          var payload = { id: lineId };
+          payload[field] = newVal;
+          App.call('updatePlanningLine', payload, function() {
+            line[field] = newVal;
+            App.toast('Heure PPR sauvegardée.', 'success');
+          }, function(err) {
+            App.toast((err && err.message) || 'Erreur.', 'error');
+            inp.value = line[field] || '';
+          });
+        });
+      });
+      // Listeners PPA heure inline edit
+      table.querySelectorAll('.ppa-time-input').forEach(function(input) {
+        input.addEventListener('focus', function() {
+          this.style.border = '1px solid var(--accent)';
+          this.style.background = 'var(--bg)';
+        });
+        input.addEventListener('blur', function() {
+          var inp = this;
+          inp.style.border = '1px solid transparent';
+          inp.style.background = 'transparent';
+          var lineId = inp.getAttribute('data-id');
+          var field  = inp.getAttribute('data-field');
+          var newVal = inp.value || '';
+          var line   = lines.find(function(l){ return String(l.id) === String(lineId); });
+          if (!line || (line[field] || '') === newVal) return;
+          var payload = { id: lineId };
+          payload[field] = newVal;
+          App.call('updatePlanningLine', payload, function() {
+            line[field] = newVal;
+            App.toast('Heure PPA sauvegardée.', 'success');
+          }, function(err) {
+            App.toast((err && err.message) || 'Erreur.', 'error');
+            inp.value = line[field] || '';
+          });
+        });
+      });
+    }
+
+    // Listeners simulation : inputs de date_debut_ppr / date_fin_ppr
+    if (_simMode) {
+      table.querySelectorAll('.sim-date-input').forEach(function(input) {
+        input.addEventListener('change', function() {
+          var lineId = this.getAttribute('data-id');
+          var field  = this.getAttribute('data-field');
+          var newVal = this.value;
+          var idx    = _simData.findIndex(function(l){ return String(l.id)===String(lineId); });
+          if (idx === -1) return;
+
+          var oldVal = _simData[idx][field] ? isoDate(_simData[idx][field]) : '';
+          var delta  = newVal && oldVal ? Math.round((new Date(newVal) - new Date(oldVal)) / 86400000) : 0;
+          _simData[idx][field] = newVal;
+
+          // Si on modifie date_fin_ppr → cascade aux successeurs
+          if (field === 'date_fin_ppr' && delta !== 0) {
+            _simCascade(lineId, delta, {});
+          }
+          // Si on modifie date_debut_ppr → ajuster date_fin_ppr proportionnellement
+          if (field === 'date_debut_ppr' && delta !== 0 && _simData[idx].date_fin_ppr) {
+            var newFin = isoDate(new Date(new Date(_simData[idx].date_fin_ppr).getTime() + delta * 86400000));
+            _simData[idx].date_fin_ppr = newFin;
+            _simCascade(lineId, delta, {});
+          }
+
+          renderDetailTable(_simData);
+        });
+      });
+    }
+  }
+
+  // Cascade simulation : décale récursivement les successeurs de stationId
+  function _simCascade(stationId, deltaJ, visited) {
+    if (visited[stationId]) return;
+    visited[stationId] = true;
+
+    var deps = (App.state.dependances || []).filter(function(d){
+      return String(d.station_precedente_id) === String(stationId);
+    });
+    deps.forEach(function(dep) {
+      var sucIdx = _simData.findIndex(function(l){ return String(l.station_id)===String(dep.station_id); });
+      if (sucIdx === -1) return;
+      var suc = _simData[sucIdx];
+      if (suc.date_debut_ppr) {
+        var nd = new Date(suc.date_debut_ppr).getTime() + deltaJ * 86400000;
+        suc.date_debut_ppr = isoDate(new Date(nd));
+      }
+      if (suc.date_fin_ppr) {
+        var nf = new Date(suc.date_fin_ppr).getTime() + deltaJ * 86400000;
+        suc.date_fin_ppr = isoDate(new Date(nf));
+      }
+      _simCascade(dep.station_id, deltaJ, visited);
+    });
+  }
+
+  // ─── Modal : Saisir date début ────────────────────────────
+
+  function openDebutModal(line, lines) {
+    var todayStr = today();
+    var bodyHtml =
+      '<div style="display:flex;gap:8px;">' +
+        '<div class="form-group" style="flex:1;">' +
+          '<label class="form-label required">Date de début réelle</label>' +
+          '<input type="date" id="det-debut-date" value="' + todayStr + '">' +
+        '</div>' +
+        '<div class="form-group" style="width:120px;">' +
+          '<label class="form-label">Heure de début</label>' +
+          '<input type="time" id="det-debut-heure" placeholder="--:--">' +
+        '</div>' +
+      '</div>';
+
+    var footerHtml =
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="det-debut-submit">Enregistrer</button>';
+
+    UI.showModal('Saisir la date de début — ' + esc(stationLabel(line.station_id)), bodyHtml, footerHtml);
+
+    setTimeout(function () {
+      var btn = document.getElementById('det-debut-submit');
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        var debut      = document.getElementById('det-debut-date').value;
+        var heureDebut = document.getElementById('det-debut-heure').value;
+        if (!debut) { App.toast('Date requise.', 'error'); return; }
+        btn.disabled = true; btn.textContent = 'Enregistrement…';
+        App.call('updatePlanningLine', { id: line.id, date_debut_reelle: debut, heure_debut_reelle: heureDebut, statut: 'en_cours' }, function () {
+          UI.hideModal();
+          App.toast('Date de début enregistrée.', 'success');
+          if (_detailMsn) loadDetailPlanning(_detailMsn);
+        });
+      });
+    }, 50);
+  }
+
+  // ─── Modal : Valider passage ──────────────────────────────
+
+  function openValiderModal(line, lines) {
+    var todayStr = today();
+    var bodyHtml =
+      '<div class="alert alert-info" style="margin-bottom:16px;">' +
+        'Station : <strong>' + esc(stationLabel(line.station_id)) + '</strong>' +
+      '</div>' +
+      '<div style="display:flex;gap:8px;">' +
+        '<div class="form-group" style="flex:1;">' +
+          '<label class="form-label required">Date de fin réelle</label>' +
+          '<input type="date" id="det-val-date" value="' + todayStr + '">' +
+        '</div>' +
+        '<div class="form-group" style="width:120px;">' +
+          '<label class="form-label">Heure de fin</label>' +
+          '<input type="time" id="det-val-heure" placeholder="--:--">' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-group" style="margin-bottom:0;">' +
+        '<label class="form-label">Notes</label>' +
+        '<textarea id="det-val-notes" rows="3" placeholder="Observations, remarques…"></textarea>' +
+      '</div>';
+
+    var footerHtml =
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+      '<button class="btn btn-success" id="det-val-submit">Valider le passage</button>';
+
+    UI.showModal('Valider le passage', bodyHtml, footerHtml);
+
+    setTimeout(function () {
+      var btn = document.getElementById('det-val-submit');
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        var dateFin  = document.getElementById('det-val-date').value;
+        var heureFin = document.getElementById('det-val-heure').value;
+        var notes    = document.getElementById('det-val-notes').value.trim();
+        if (!dateFin) { App.toast('Date de fin requise.', 'error'); return; }
+        btn.disabled = true; btn.textContent = 'Validation…';
+        App.call('validerPassage', { planning_id: line.id, date_fin: dateFin, heure_fin: heureFin, notes: notes }, function (result) {
+          UI.hideModal();
+          var msg = 'Passage validé.';
+          if (result && result.ateliers_ouverts && result.ateliers_ouverts.length) {
+            msg += ' Station(s) ouverte(s) : ' + result.ateliers_ouverts.join(', ');
+          }
+          App.toast(msg, 'success');
+          if (_detailMsn) loadDetailPlanning(_detailMsn);
+        });
+      });
+    }, 50);
+  }
+
+  // ─── Mise à jour statut simple ────────────────────────────
+
+  function applyStatut(line, statut, lines) {
+    var label = statut === 'bloqué' ? 'bloquer' : 'débloquer';
+    UI.confirm('Confirmer : ' + label + ' — ' + stationLabel(line.station_id) + ' ?').then(function (confirmed) {
+      if (!confirmed) return;
+      App.call('updatePlanningLine', { id: line.id, statut: statut }, function () {
+        App.toast('Statut mis à jour : ' + statut, 'success');
+        if (_detailMsn) loadDetailPlanning(_detailMsn);
+      });
+    });
+  }
+
+  // ─── API publique ─────────────────────────────────────────
+
+  return {
+    render: render
+  };
+
+})();
+</script>

@@ -1,0 +1,724 @@
+<script>
+// ============================================================
+// page-admin.html — Administration : Rôles, Utilisateurs, Config
+// ============================================================
+
+var PageAdmin = (function () {
+  'use strict';
+
+  var _activeTab = 'roles';
+  var _utilisateurs = [];
+  var _config = {};
+
+  // Toutes les permissions disponibles avec leur groupe
+  var ALL_PERMISSIONS = [
+    { id: 'voir_dashboard',   label: 'Tableau de bord',  groupe: 'Consultation' },
+    { id: 'voir_gantt',       label: 'Gantt',            groupe: 'Consultation' },
+    { id: 'voir_stations',    label: 'Stations',         groupe: 'Consultation' },
+    { id: 'voir_incidents',   label: 'Incidents',        groupe: 'Consultation' },
+    { id: 'voir_planning',    label: 'Planning',         groupe: 'Consultation' },
+    { id: 'voir_etp',         label: 'ETP / Capacité',  groupe: 'Consultation' },
+    { id: 'editer_stations',  label: 'Stations',         groupe: 'Édition' },
+    { id: 'editer_planning',  label: 'Planning',         groupe: 'Édition' },
+    { id: 'editer_incidents', label: 'Incidents',        groupe: 'Édition' },
+    { id: 'editer_etp',       label: 'ETP / Capacité',  groupe: 'Édition' },
+    { id: 'valider_passages', label: 'Valider passages', groupe: 'Actions' },
+    { id: 'configurer_site',  label: 'Configurer le site', groupe: 'Admin' },
+    { id: 'gerer_roles',      label: 'Gérer les rôles', groupe: 'Admin' },
+    { id: 'gerer_utilisateurs', label: 'Gérer les utilisateurs', groupe: 'Admin' }
+  ];
+
+  // ── Utilitaires ──────────────────────────────────────────
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function hasPerm(perm) {
+    return App.state.user && App.state.user.permissions &&
+      App.state.user.permissions.indexOf(perm) !== -1;
+  }
+
+  // ── Render principal ─────────────────────────────────────
+  function render(container) {
+    _activeTab = _activeTab || 'roles';
+
+    // Détermine les onglets accessibles
+    var tabs = [];
+    if (hasPerm('gerer_roles'))        tabs.push({ id: 'roles',      label: 'Rôles' });
+    if (hasPerm('gerer_utilisateurs')) tabs.push({ id: 'users',      label: 'Utilisateurs' });
+    if (hasPerm('configurer_site'))    tabs.push({ id: 'config',     label: 'Configuration' });
+    if (hasPerm('configurer_site'))    tabs.push({ id: 'calendrier', label: 'Calendrier' });
+
+    if (!tabs.length) {
+      container.innerHTML =
+        '<div class="page-header"><div class="page-title">Administration</div></div>' +
+        '<div class="card">' + UI.emptyState('Vous n\'avez pas accès aux fonctions d\'administration.') + '</div>';
+      return;
+    }
+
+    // Si l'onglet actif n'est pas disponible, prendre le premier
+    if (!tabs.find(function (t) { return t.id === _activeTab; })) {
+      _activeTab = tabs[0].id;
+    }
+
+    var tabsHtml = tabs.map(function (t) {
+      return '<button class="tab-btn' + (t.id === _activeTab ? ' active' : '') + '" data-admin-tab="' + t.id + '">' + t.label + '</button>';
+    }).join('');
+
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div><div class="page-title">Administration</div><div class="page-subtitle">Gestion des accès et de la configuration du site</div></div>' +
+      '</div>' +
+      '<div class="tabs" id="admin-tabs">' + tabsHtml + '</div>' +
+      '<div id="admin-tab-content"></div>';
+
+    var tabBtns = container.querySelectorAll('[data-admin-tab]');
+    tabBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        _activeTab = btn.getAttribute('data-admin-tab');
+        tabBtns.forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        renderActiveTab(container);
+      });
+    });
+
+    renderActiveTab(container);
+  }
+
+  function renderActiveTab(container) {
+    var contentEl = container.querySelector('#admin-tab-content');
+    if (!contentEl) return;
+
+    if (_activeTab === 'roles')           { renderRoles(contentEl); }
+    else if (_activeTab === 'users')      { renderUsers(contentEl); }
+    else if (_activeTab === 'config')     { renderConfig(contentEl); }
+    else if (_activeTab === 'calendrier') { renderCalendrier(contentEl); }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ONGLET RÔLES
+  // ══════════════════════════════════════════════════════════
+  function renderRoles(el) {
+    var roles = App.state.roles || [];
+
+    var groupes = ['Consultation', 'Édition', 'Actions', 'Admin'];
+
+    var rolesHtml = roles.map(function (role) {
+      var perms = Array.isArray(role.permissions) ? role.permissions : [];
+
+      var checkboxesHtml = groupes.map(function (groupe) {
+        var permsInGroupe = ALL_PERMISSIONS.filter(function (p) { return p.groupe === groupe; });
+        if (!permsInGroupe.length) return '';
+        return '<div style="margin-bottom:12px;">' +
+          '<div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:var(--muted);margin-bottom:6px;">' + esc(groupe) + '</div>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
+          permsInGroupe.map(function (p) {
+            var checked = perms.indexOf(p.id) !== -1 ? ' checked' : '';
+            return '<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);">' +
+              '<input type="checkbox" class="role-perm-check" ' +
+                'data-role-id="' + esc(role.id) + '" ' +
+                'data-perm="' + esc(p.id) + '"' + checked + '>' +
+              esc(p.label) +
+            '</label>';
+          }).join('') +
+          '</div></div>';
+      }).join('');
+
+      return '<div class="card mb-4">' +
+        '<div class="card-header">' +
+          '<span class="card-title">' + esc(role.nom) + '</span>' +
+          '<div class="flex gap-2">' +
+            '<button class="btn btn-primary btn-sm" data-action="save-role" data-role-id="' + esc(role.id) + '">Enregistrer</button>' +
+            '<button class="btn btn-danger btn-sm" data-action="del-role" data-role-id="' + esc(role.id) + '">Supprimer</button>' +
+          '</div>' +
+        '</div>' +
+        '<div style="padding:4px 0;">' + checkboxesHtml + '</div>' +
+      '</div>';
+    }).join('');
+
+    var newRoleHtml = buildNewRoleForm();
+
+    el.innerHTML =
+      '<div id="roles-list">' + (rolesHtml || '<div class="card">' + UI.emptyState('Aucun rôle configuré.') + '</div>') + '</div>' +
+      '<div class="card mt-4">' +
+        '<div class="card-header"><span class="card-title">+ Nouveau rôle</span></div>' +
+        '<div id="new-role-form">' + newRoleHtml + '</div>' +
+      '</div>';
+
+    // Délégation d'événements
+    el.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      var action = btn.getAttribute('data-action');
+
+      if (action === 'save-role') {
+        var roleId = btn.getAttribute('data-role-id');
+        saveRole(roleId, el);
+      } else if (action === 'del-role') {
+        var roleId = btn.getAttribute('data-role-id');
+        var role = (App.state.roles || []).find(function (r) { return String(r.id) === String(roleId); });
+        UI.confirm('Supprimer le rôle "' + ((role && role.nom) || roleId) + '" ?', function () {
+          App.call('deleteRole', roleId, function () {
+            App.state.roles = (App.state.roles || []).filter(function (r) { return String(r.id) !== String(roleId); });
+            App.toast('Rôle supprimé.', 'success');
+            renderRoles(el);
+          }, function (err) {
+            App.toast((err && err.message) ? err.message : 'Erreur lors de la suppression.', 'error');
+          });
+        });
+      } else if (action === 'create-role') {
+        createRole(el);
+      }
+    });
+  }
+
+  function buildNewRoleForm() {
+    var groupes = ['Consultation', 'Édition', 'Actions', 'Admin'];
+    var checkboxesHtml = groupes.map(function (groupe) {
+      var permsInGroupe = ALL_PERMISSIONS.filter(function (p) { return p.groupe === groupe; });
+      if (!permsInGroupe.length) return '';
+      return '<div style="margin-bottom:10px;">' +
+        '<div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:var(--muted);margin-bottom:6px;">' + esc(groupe) + '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
+        permsInGroupe.map(function (p) {
+          return '<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);">' +
+            '<input type="checkbox" class="new-role-perm" data-perm="' + esc(p.id) + '">' +
+            esc(p.label) +
+          '</label>';
+        }).join('') +
+        '</div></div>';
+    }).join('');
+
+    return '<div class="form-group">' +
+      '<label class="form-label required">Nom du rôle</label>' +
+      '<input type="text" id="new-role-nom" placeholder="ex: Technicien">' +
+    '</div>' +
+    '<div style="margin-bottom:12px;">' + checkboxesHtml + '</div>' +
+    '<button class="btn btn-primary" data-action="create-role">Créer le rôle</button>';
+  }
+
+  function saveRole(roleId, el) {
+    var role = (App.state.roles || []).find(function (r) { return String(r.id) === String(roleId); });
+    if (!role) return;
+
+    var checks = el.querySelectorAll('.role-perm-check[data-role-id="' + roleId + '"]');
+    var perms = [];
+    checks.forEach(function (chk) {
+      if (chk.checked) perms.push(chk.getAttribute('data-perm'));
+    });
+
+    var data = { id: roleId, nom: role.nom, permissions: perms };
+    App.call('saveRole', data, function () {
+      App.state.roles = (App.state.roles || []).map(function (r) {
+        return String(r.id) === String(roleId) ? Object.assign({}, r, { permissions: perms }) : r;
+      });
+      App.toast('Rôle "' + esc(role.nom) + '" enregistré.', 'success');
+    }, function (err) {
+      App.toast((err && err.message) ? err.message : 'Erreur lors de la sauvegarde.', 'error');
+    });
+  }
+
+  function createRole(el) {
+    var nomEl = document.getElementById('new-role-nom');
+    var nom = nomEl ? nomEl.value.trim() : '';
+    if (!nom) { App.toast('Le nom du rôle est requis.', 'error'); return; }
+
+    var checks = el.querySelectorAll('.new-role-perm');
+    var perms = [];
+    checks.forEach(function (chk) { if (chk.checked) perms.push(chk.getAttribute('data-perm')); });
+
+    var data = { nom: nom, permissions: perms };
+    App.call('saveRole', data, function (result) {
+      App.state.roles = (App.state.roles || []).concat([Object.assign({ id: result.id }, data)]);
+      App.toast('Rôle "' + esc(nom) + '" créé.', 'success');
+      renderRoles(el);
+    }, function (err) {
+      App.toast((err && err.message) ? err.message : 'Erreur lors de la création.', 'error');
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ONGLET UTILISATEURS
+  // ══════════════════════════════════════════════════════════
+  function renderUsers(el) {
+    el.innerHTML =
+      '<div style="display:flex;justify-content:center;padding:48px;"><div class="spinner"></div></div>';
+
+    App.call('getUtilisateurs', null, function (data) {
+      _utilisateurs = Array.isArray(data) ? data : [];
+      renderUsersTable(el);
+    }, function (err) {
+      el.innerHTML = '<div class="card">' + UI.emptyState('Erreur lors du chargement des utilisateurs.') + '</div>';
+      App.toast((err && err.message) ? err.message : String(err), 'error');
+    });
+  }
+
+  function renderUsersTable(el) {
+    var roles = App.state.roles || [];
+
+    var addBtn =
+      '<div style="display:flex;justify-content:flex-end;margin-bottom:16px;">' +
+        '<button class="btn btn-primary" id="btn-add-user">' +
+          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
+          'Ajouter un utilisateur' +
+        '</button>' +
+      '</div>';
+
+    if (!_utilisateurs.length) {
+      el.innerHTML = addBtn + '<div class="card">' + UI.emptyState('Aucun utilisateur configuré.') + '</div>';
+      el.querySelector('#btn-add-user').addEventListener('click', function () { openUserModal(null, el); });
+      return;
+    }
+
+    var rows = _utilisateurs.map(function (u) {
+      var role = roles.find(function (r) { return String(r.id) === String(u.role_id); });
+      var roleNom = role ? role.nom : (u.role_id || '—');
+
+      var ecsLabel;
+      if (u.ecs_assignes === 'tous') {
+        ecsLabel = '<span class="badge badge-info">Tous</span>';
+      } else if (Array.isArray(u.ecs_assignes) && u.ecs_assignes.length) {
+        ecsLabel = u.ecs_assignes.map(function (ecId) {
+          var ec = (App.state.ecs || []).find(function (e) { return String(e.id) === String(ecId); });
+          return '<span class="badge badge-muted">' + esc(ec ? ec.nom : ecId) + '</span>';
+        }).join(' ');
+      } else {
+        ecsLabel = '<span class="text-muted">Aucun</span>';
+      }
+
+      return '<tr>' +
+        '<td>' + esc(u.email) + '</td>' +
+        '<td>' + esc(roleNom) + '</td>' +
+        '<td>' + ecsLabel + '</td>' +
+        '<td><div class="table-actions">' +
+          '<button class="btn btn-ghost btn-sm" data-action="edit-user" data-email="' + esc(u.email) + '">Modifier</button>' +
+          '<button class="btn btn-danger btn-sm" data-action="del-user" data-email="' + esc(u.email) + '">Supprimer</button>' +
+        '</div></td>' +
+      '</tr>';
+    }).join('');
+
+    el.innerHTML = addBtn +
+      '<div class="card">' +
+        '<div class="table-wrapper">' +
+          '<table class="table">' +
+            '<thead><tr><th>Email</th><th>Rôle</th><th>ECs assignés</th><th></th></tr></thead>' +
+            '<tbody>' + rows + '</tbody>' +
+          '</table>' +
+        '</div>' +
+      '</div>';
+
+    el.querySelector('#btn-add-user').addEventListener('click', function () { openUserModal(null, el); });
+
+    el.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      var action = btn.getAttribute('data-action');
+      var email  = btn.getAttribute('data-email');
+
+      if (action === 'edit-user') {
+        var u = _utilisateurs.find(function (x) { return x.email === email; });
+        if (u) openUserModal(u, el);
+      } else if (action === 'del-user') {
+        UI.confirm('Supprimer l\'utilisateur ' + email + ' ?', function () {
+          App.call('deleteUtilisateur', email, function () {
+            _utilisateurs = _utilisateurs.filter(function (x) { return x.email !== email; });
+            App.toast('Utilisateur supprimé.', 'success');
+            renderUsersTable(el);
+          }, function (err) {
+            App.toast((err && err.message) ? err.message : 'Erreur lors de la suppression.', 'error');
+          });
+        });
+      }
+    });
+  }
+
+  function openUserModal(user, el) {
+    var isEdit = !!user;
+    var roles  = App.state.roles || [];
+    var ecs    = App.state.ecs || [];
+
+    var roleOptions = roles.map(function (r) {
+      var sel = isEdit && String(user.role_id) === String(r.id) ? ' selected' : '';
+      return '<option value="' + esc(r.id) + '"' + sel + '>' + esc(r.nom) + '</option>';
+    }).join('');
+
+    var isTous = isEdit && user.ecs_assignes === 'tous';
+    var assignedEcs = isEdit && Array.isArray(user.ecs_assignes) ? user.ecs_assignes : [];
+
+    var ecCheckboxes = ecs.map(function (ec) {
+      var checked = assignedEcs.indexOf(String(ec.id)) !== -1 ? ' checked' : '';
+      return '<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">' +
+        '<input type="checkbox" class="user-ec-check" data-ec-id="' + esc(ec.id) + '"' + checked + '>' +
+        '<span class="color-dot" style="background:' + esc(ec.couleur || '#94a3b8') + '"></span>' +
+        esc(ec.nom) +
+      '</label>';
+    }).join('');
+
+    var body =
+      '<div class="form-group">' +
+        '<label class="form-label required">Email</label>' +
+        '<input type="email" id="user-email" value="' + (isEdit ? esc(user.email) : '') + '" ' + (isEdit ? 'disabled' : '') + ' placeholder="prenom.nom@entreprise.fr">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label required">Rôle</label>' +
+        '<select id="user-role"><option value="">Sélectionner…</option>' + roleOptions + '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">ECs assignés</label>' +
+        '<label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500;margin-bottom:8px;cursor:pointer;">' +
+          '<input type="checkbox" id="user-ec-tous"' + (isTous ? ' checked' : '') + '> Tous les ECs' +
+        '</label>' +
+        '<div id="user-ec-list" style="display:flex;flex-wrap:wrap;gap:8px;' + (isTous ? 'opacity:0.4;pointer-events:none;' : '') + '">' +
+          ecCheckboxes +
+        '</div>' +
+      '</div>';
+
+    UI.showModal(isEdit ? 'Modifier l\'utilisateur' : 'Ajouter un utilisateur', body,
+      '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-save-user">' + (isEdit ? 'Enregistrer' : 'Ajouter') + '</button>'
+    );
+
+    setTimeout(function () {
+      var tousCheck = document.getElementById('user-ec-tous');
+      var ecList    = document.getElementById('user-ec-list');
+      if (tousCheck && ecList) {
+        tousCheck.addEventListener('change', function () {
+          ecList.style.opacity = tousCheck.checked ? '0.4' : '1';
+          ecList.style.pointerEvents = tousCheck.checked ? 'none' : '';
+        });
+      }
+
+      var saveBtn = document.getElementById('btn-save-user');
+      if (!saveBtn) return;
+
+      saveBtn.addEventListener('click', function () {
+        var emailVal = isEdit ? user.email : ((document.getElementById('user-email') || {}).value || '').trim();
+        var roleId   = (document.getElementById('user-role') || {}).value || '';
+
+        if (!emailVal) { App.toast('L\'email est requis.', 'error'); return; }
+        if (!roleId)   { App.toast('Veuillez sélectionner un rôle.', 'error'); return; }
+
+        var tousChecked = document.getElementById('user-ec-tous') && document.getElementById('user-ec-tous').checked;
+        var ecsAssignes;
+        if (tousChecked) {
+          ecsAssignes = 'tous';
+        } else {
+          ecsAssignes = [];
+          var checks = document.querySelectorAll('.user-ec-check');
+          checks.forEach(function (chk) {
+            if (chk.checked) ecsAssignes.push(chk.getAttribute('data-ec-id'));
+          });
+        }
+
+        var data = { email: emailVal, role_id: roleId, ecs_assignes: ecsAssignes };
+        saveBtn.disabled = true;
+
+        App.call('saveUtilisateur', data, function () {
+          var existing = _utilisateurs.findIndex(function (u) { return u.email === emailVal; });
+          if (existing !== -1) {
+            _utilisateurs[existing] = Object.assign({}, _utilisateurs[existing], data);
+          } else {
+            _utilisateurs.push(data);
+          }
+          UI.hideModal();
+          App.toast(isEdit ? 'Utilisateur mis à jour.' : 'Utilisateur ajouté.', 'success');
+          renderUsersTable(el);
+        }, function (err) {
+          saveBtn.disabled = false;
+          App.toast((err && err.message) ? err.message : 'Erreur lors de la sauvegarde.', 'error');
+        });
+      });
+    }, 50);
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ONGLET CONFIGURATION
+  // ══════════════════════════════════════════════════════════
+  function renderConfig(el) {
+    el.innerHTML =
+      '<div style="display:flex;justify-content:center;padding:48px;"><div class="spinner"></div></div>';
+
+    App.call('getConfig', null, function (data) {
+      _config = data || {};
+      renderConfigForm(el);
+    }, function (err) {
+      el.innerHTML = '<div class="card">' + UI.emptyState('Erreur lors du chargement de la configuration.') + '</div>';
+      App.toast((err && err.message) ? err.message : String(err), 'error');
+    });
+  }
+
+  function renderConfigForm(el) {
+    var isAdmin = hasPerm('configurer_site');
+
+    el.innerHTML =
+      '<div class="card mb-4">' +
+        '<div class="card-header"><span class="card-title">Paramètres généraux</span></div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Nom du site</label>' +
+          '<input type="text" id="cfg-nom-site" value="' + esc(_config.nom_site || '') + '" placeholder="ex: Airbus Atlantic — Montage Final">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Programme</label>' +
+          '<input type="text" id="cfg-programme" value="' + esc(_config.programme || '') + '" placeholder="ex: A320">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Alerte livraison (jours)</label>' +
+          '<input type="number" id="cfg-alerte-livraison" value="' + esc(_config.nb_jours_alerte_livraison || '5') + '" min="1" max="60" step="1">' +
+          '<div class="form-hint">Nombre de jours avant la date de livraison pour déclencher une alerte.</div>' +
+        '</div>' +
+        (isAdmin
+          ? '<div style="display:flex;justify-content:flex-end;">' +
+              '<button class="btn btn-primary" id="btn-save-config">Enregistrer la configuration</button>' +
+            '</div>'
+          : '<div class="alert alert-info">Vous n\'avez pas la permission de modifier la configuration.</div>') +
+      '</div>' +
+
+      (isAdmin
+        ? '<div class="card">' +
+            '<div class="card-header"><span class="card-title">Zone de danger</span></div>' +
+            '<div class="alert alert-danger">Ces actions sont irréversibles. Elles réinitialisent les feuilles Google Sheets de l\'application.</div>' +
+            '<button class="btn btn-danger" id="btn-reset-sheets">Réinitialiser les feuilles Sheets</button>' +
+          '</div>'
+        : '');
+
+    if (!isAdmin) return;
+
+    var saveBtn = el.querySelector('#btn-save-config');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', function () {
+        var configObj = {
+          nom_site:                  (document.getElementById('cfg-nom-site') || {}).value || '',
+          programme:                 (document.getElementById('cfg-programme') || {}).value || '',
+          nb_jours_alerte_livraison: parseInt((document.getElementById('cfg-alerte-livraison') || {}).value) || 5
+        };
+
+        saveBtn.disabled = true;
+        App.call('saveConfig', configObj, function () {
+          _config = Object.assign({}, _config, configObj);
+          // Met à jour le config dans le state global
+          if (App.state.config) {
+            Object.keys(configObj).forEach(function (k) { App.state.config[k] = configObj[k]; });
+          }
+          saveBtn.disabled = false;
+          App.toast('Configuration enregistrée.', 'success');
+        }, function (err) {
+          saveBtn.disabled = false;
+          App.toast((err && err.message) ? err.message : 'Erreur lors de la sauvegarde.', 'error');
+        });
+      });
+    }
+
+    var resetBtn = el.querySelector('#btn-reset-sheets');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () {
+        UI.confirm(
+          'Réinitialiser toutes les feuilles Sheets ? Cette action supprimera toutes les données existantes.',
+          function () {
+            resetBtn.disabled = true;
+            resetBtn.textContent = 'Réinitialisation…';
+            App.call('setupSheets', null, function () {
+              resetBtn.disabled = false;
+              resetBtn.textContent = 'Réinitialiser les feuilles Sheets';
+              App.toast('Feuilles réinitialisées avec succès.', 'success');
+            }, function (err) {
+              resetBtn.disabled = false;
+              resetBtn.textContent = 'Réinitialiser les feuilles Sheets';
+              App.toast((err && err.message) ? err.message : 'Erreur lors de la réinitialisation.', 'error');
+            });
+          }
+        );
+      });
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ONGLET CALENDRIER
+  // ══════════════════════════════════════════════════════════
+
+  var _calendrier = [];
+
+  function renderCalendrier(el) {
+    el.innerHTML = UI.spinner();
+    App.call('getCalendrier', {}, function(rows) {
+      _calendrier = Array.isArray(rows) ? rows : [];
+      _calendrier.sort(function(a, b){ return String(a.date) < String(b.date) ? -1 : 1; });
+      _renderCalendrierContent(el);
+    }, function(err) {
+      el.innerHTML = '<div class="card">' + UI.emptyState('Erreur : ' + (err && err.message ? err.message : 'Impossible de charger le calendrier.')) + '</div>';
+    });
+  }
+
+  function _renderCalendrierContent(el) {
+    var addFormHtml =
+      '<div class="card" style="margin-bottom:16px;">' +
+        '<div class="card-header" style="font-weight:600;">Ajouter un jour fermé</div>' +
+        '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;padding:12px 0 4px 0;">' +
+          '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:3px;">Date *</label>' +
+          '<input type="date" id="cal-new-date" class="input" style="min-width:150px;"></div>' +
+          '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:3px;">Type</label>' +
+          '<select id="cal-new-type" class="input" style="min-width:130px;">' +
+            '<option value="ferie">Jour férié</option>' +
+            '<option value="exceptionnel">Exceptionnel</option>' +
+          '</select></div>' +
+          '<div style="flex:1;min-width:160px;"><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:3px;">Description</label>' +
+          '<input type="text" id="cal-new-desc" class="input" placeholder="ex: Noël, Fermeture estivale…"></div>' +
+          '<button id="cal-add-btn" class="btn btn-primary">Ajouter</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="card" style="margin-bottom:16px;">' +
+        '<div class="card-header" style="font-weight:600;">Ajouter une période fermée (vacances, fermeture…)</div>' +
+        '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;padding:12px 0 4px 0;">' +
+          '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:3px;">Du *</label>' +
+          '<input type="date" id="cal-period-from" class="input" style="min-width:150px;"></div>' +
+          '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:3px;">Au *</label>' +
+          '<input type="date" id="cal-period-to" class="input" style="min-width:150px;"></div>' +
+          '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:3px;">Type</label>' +
+          '<select id="cal-period-type" class="input" style="min-width:130px;">' +
+            '<option value="ferie">Jour férié</option>' +
+            '<option value="exceptionnel">Exceptionnel</option>' +
+          '</select></div>' +
+          '<div style="flex:1;min-width:160px;"><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:3px;">Description</label>' +
+          '<input type="text" id="cal-period-desc" class="input" placeholder="ex: Vacances d\'été, Pont…"></div>' +
+          '<div style="display:flex;flex-direction:column;gap:4px;align-self:flex-end;">' +
+            '<label style="display:flex;align-items:center;gap:6px;font-size:11px;cursor:pointer;">' +
+              '<input type="checkbox" id="cal-period-skip-we" checked> Exclure week-ends' +
+            '</label>' +
+            '<button id="cal-period-add-btn" class="btn btn-primary">Ajouter la période</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="cal-period-preview" style="font-size:11px;color:var(--muted);padding:4px 0;min-height:18px;"></div>' +
+      '</div>';
+
+    var typeLabel = { ferie: 'Jour férié', exceptionnel: 'Exceptionnel' };
+
+    var rowsHtml = _calendrier.length === 0
+      ? '<tr><td colspan="4" style="text-align:center;padding:20px;color:var(--muted);">Aucun jour fermé configuré.</td></tr>'
+      : _calendrier.map(function(r) {
+          return '<tr>' +
+            '<td style="padding:8px 10px;">' + esc(r.date) + '</td>' +
+            '<td style="padding:8px 10px;"><span class="badge ' + (r.type === 'ferie' ? 'badge-info' : 'badge-muted') + '">' + esc(typeLabel[r.type] || r.type) + '</span></td>' +
+            '<td style="padding:8px 10px;">' + esc(r.description || '—') + '</td>' +
+            '<td style="padding:8px 10px;text-align:right;">' +
+              '<button class="btn btn-ghost btn-sm cal-delete-btn" data-date="' + esc(r.date) + '" style="color:var(--danger);">Supprimer</button>' +
+            '</td>' +
+          '</tr>';
+        }).join('');
+
+    el.innerHTML =
+      addFormHtml +
+      '<div class="card" style="padding:0;overflow:hidden;">' +
+        '<div class="card-header" style="font-weight:600;">Jours fermés configurés (' + _calendrier.length + ')</div>' +
+        '<div style="overflow-x:auto;">' +
+          '<table class="table" style="width:100%;">' +
+            '<thead><tr>' +
+              '<th style="padding:8px 10px;">Date</th>' +
+              '<th style="padding:8px 10px;">Type</th>' +
+              '<th style="padding:8px 10px;">Description</th>' +
+              '<th style="padding:8px 10px;"></th>' +
+            '</tr></thead>' +
+            '<tbody>' + rowsHtml + '</tbody>' +
+          '</table>' +
+        '</div>' +
+      '</div>';
+
+    // Listener ajout
+    var addBtn = el.querySelector('#cal-add-btn');
+    if (addBtn) {
+      addBtn.addEventListener('click', function() {
+        var date = (el.querySelector('#cal-new-date').value || '').trim();
+        var type = el.querySelector('#cal-new-type').value;
+        var desc = (el.querySelector('#cal-new-desc').value || '').trim();
+        if (!date) { App.toast('Date requise.', 'error'); return; }
+        addBtn.disabled = true;
+        App.call('saveJourFerie', { date: date, type: type, description: desc }, function() {
+          App.toast('Jour fermé ajouté.', 'success');
+          renderCalendrier(el);
+        }, function(err) {
+          addBtn.disabled = false;
+          App.toast((err && err.message) || 'Erreur.', 'error');
+        });
+      });
+    }
+
+    // Listener période
+    var periodAddBtn = el.querySelector('#cal-period-add-btn');
+    var previewEl    = el.querySelector('#cal-period-preview');
+
+    function _expandPeriod(from, to, skipWe) {
+      var days = [];
+      var d = new Date(from + 'T00:00:00');
+      var end = new Date(to   + 'T00:00:00');
+      while (d <= end) {
+        var dow = d.getDay();
+        if (!skipWe || (dow !== 0 && dow !== 6)) {
+          days.push(d.getFullYear() + '-' + (d.getMonth()+1 < 10 ? '0' : '') + (d.getMonth()+1) + '-' + (d.getDate() < 10 ? '0' : '') + d.getDate());
+        }
+        d.setDate(d.getDate() + 1);
+      }
+      return days;
+    }
+
+    function _updatePreview() {
+      var from = (el.querySelector('#cal-period-from').value || '').trim();
+      var to   = (el.querySelector('#cal-period-to').value   || '').trim();
+      var skipWe = el.querySelector('#cal-period-skip-we').checked;
+      if (!from || !to || from > to) { previewEl.textContent = ''; return; }
+      var days = _expandPeriod(from, to, skipWe);
+      previewEl.textContent = days.length + ' jour' + (days.length > 1 ? 's' : '') + ' à ajouter';
+    }
+
+    ['#cal-period-from','#cal-period-to','#cal-period-skip-we'].forEach(function(sel) {
+      var inp = el.querySelector(sel);
+      if (inp) inp.addEventListener('change', _updatePreview);
+    });
+
+    if (periodAddBtn) {
+      periodAddBtn.addEventListener('click', function() {
+        var from   = (el.querySelector('#cal-period-from').value || '').trim();
+        var to     = (el.querySelector('#cal-period-to').value   || '').trim();
+        var type   = el.querySelector('#cal-period-type').value;
+        var desc   = (el.querySelector('#cal-period-desc').value || '').trim();
+        var skipWe = el.querySelector('#cal-period-skip-we').checked;
+        if (!from || !to) { App.toast('Dates début et fin requises.', 'error'); return; }
+        if (from > to)    { App.toast('La date de début doit être avant la fin.', 'error'); return; }
+        var days = _expandPeriod(from, to, skipWe);
+        if (!days.length) { App.toast('Aucun jour à ajouter (vérifiez les dates).', 'warning'); return; }
+        periodAddBtn.disabled = true;
+        previewEl.textContent = 'Ajout en cours…';
+        App.call('savePeriodeFermee', { dates: days, type: type, description: desc }, function() {
+          App.toast(days.length + ' jour' + (days.length > 1 ? 's' : '') + ' ajouté' + (days.length > 1 ? 's' : '') + '.', 'success');
+          renderCalendrier(el);
+        }, function(err) {
+          periodAddBtn.disabled = false;
+          previewEl.textContent = '';
+          App.toast((err && err.message) || 'Erreur.', 'error');
+        });
+      });
+    }
+
+    // Listeners suppression
+    el.querySelectorAll('.cal-delete-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var date = btn.getAttribute('data-date');
+        if (!confirm('Supprimer le jour fermé du ' + date + ' ?')) return;
+        btn.disabled = true;
+        App.call('deleteJourFerie', { date: date }, function() {
+          App.toast('Supprimé.', 'success');
+          renderCalendrier(el);
+        }, function(err) {
+          btn.disabled = false;
+          App.toast((err && err.message) || 'Erreur.', 'error');
+        });
+      });
+    });
+  }
+
+  return {
+    render: render
+  };
+})();
+</script>

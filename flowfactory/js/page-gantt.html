@@ -1,0 +1,1109 @@
+<script>
+// ============================================================
+// page-gantt.html — Gantt prévisionnel redesigné
+// Barres : théorique (ghost dashed) + réelle (colorée + retard visible)
+// Hover = tooltip léger · Clic = popup détaillée consultable
+// Projection future via BFS sur le flux d'ateliers
+// ============================================================
+
+var PageGantt = (function() {
+  'use strict';
+
+  var _produits  = [];
+  var _suivi     = [];
+  var _ateliers  = [];
+  var _incidents = [];
+  var _liens     = [];
+
+  var DAY_W   = 20;   // px par jour (recalculé dynamiquement dans renderGantt)
+  var LABEL_W = 200;  // colonne label
+  var STAT_W  = 90;   // colonne écart
+  var ROW_H   = 72;   // hauteur ligne atelier
+  var HDR_H   = 56;   // hauteur ligne MSN header
+
+  var _filterProduit = '';
+  var _zoom          = '2m';   // preset actif : '3s' | '2m' | '4m' | 'all'
+  var _customStart   = null;   // date ISO string (date range personnalisée)
+  var _customEnd     = null;
+
+  // Tooltip (hover léger)
+  var _tipEl   = null;
+  var _tipStore = {};
+  var _tipCtr  = 0;
+
+  // Popup détail (clic)
+  var _detailEl    = null;
+  var _detailStore = {};
+
+  // ─── CSS injecté ─────────────────────────────────────────
+
+  var _styleEl = null;
+
+  function injectCSS() {
+    if (_styleEl) return;
+    _styleEl = document.createElement('style');
+    _styleEl.id = 'gantt-injected-style';
+    _styleEl.textContent = [
+      // Tooltip hover
+      '.gt-tip{display:none;position:fixed;z-index:8000;background:#1e293b;border:1px solid #475569;',
+      'border-radius:8px;padding:8px 12px;font-size:12px;color:#f1f5f9;pointer-events:none;',
+      'max-width:220px;box-shadow:0 8px 24px rgba(0,0,0,0.55);line-height:1.4;}',
+
+      // Ghost bar (théorique)
+      '.gt-ghost{position:absolute;height:12px;top:8px;border-radius:3px;',
+      'border:1.5px dashed rgba(148,163,184,0.35);background:rgba(148,163,184,0.06);',
+      'box-sizing:border-box;pointer-events:none;z-index:1;}',
+
+      // Barre réelle
+      '.gt-bar{position:absolute;height:28px;top:26px;border-radius:5px;',
+      'display:flex;align-items:center;overflow:hidden;cursor:pointer;',
+      'box-shadow:0 2px 8px rgba(0,0,0,0.35);transition:filter .12s,box-shadow .12s;z-index:2;}',
+      '.gt-bar:hover{filter:brightness(1.1);box-shadow:0 3px 12px rgba(0,0,0,0.5);}',
+
+      // Segment de retard (extension rouge après fin prévue)
+      '.gt-bar-overflow{position:absolute;top:26px;height:28px;border-radius:0 5px 5px 0;',
+      'background:repeating-linear-gradient(45deg,rgba(239,68,68,0.85),rgba(239,68,68,0.85) 4px,',
+      'rgba(185,28,28,0.7) 4px,rgba(185,28,28,0.7) 8px);',
+      'box-shadow:0 2px 8px rgba(0,0,0,0.35);cursor:pointer;z-index:3;}',
+      '.gt-bar-overflow:hover{filter:brightness(1.1);}',
+
+      // Fill progression (en_cours)
+      '.gt-prog{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,0.15);',
+      'pointer-events:none;border-radius:5px 0 0 5px;}',
+
+      // Marqueur fin prévue (ligne verticale)
+      '.gt-fp-line{position:absolute;top:20px;bottom:6px;width:2px;',
+      'background:rgba(255,255,255,0.22);border-radius:1px;pointer-events:none;z-index:4;}',
+
+      // Ligne aujourd\'hui
+      '.gt-today-line{position:absolute;top:0;bottom:0;width:2px;',
+      'background:rgba(14,165,233,0.6);z-index:5;pointer-events:none;}',
+
+      // Ligne livraison
+      '.gt-livr-line{position:absolute;top:0;bottom:0;width:2px;opacity:0.7;',
+      'pointer-events:none;z-index:5;}',
+
+      // Barre projection
+      '.gt-proj-bar{position:absolute;height:22px;top:20px;border-radius:4px;',
+      'background:repeating-linear-gradient(45deg,rgba(139,92,246,0.28),rgba(139,92,246,0.28) 4px,',
+      'rgba(139,92,246,0.08) 4px,rgba(139,92,246,0.08) 8px);',
+      'border:1.5px dashed rgba(139,92,246,0.5);box-sizing:border-box;',
+      'display:flex;align-items:center;z-index:2;}',
+
+      // Overlay popup
+      '.gt-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.55);',
+      'backdrop-filter:blur(3px);z-index:9100;display:flex;align-items:center;',
+      'justify-content:center;animation:fadeIn .15s ease;}',
+
+      // Boite popup
+      '.gt-box{background:#1e293b;border:1px solid #334155;border-radius:12px;',
+      'width:100%;max-width:480px;max-height:82vh;overflow:auto;',
+      'box-shadow:0 12px 48px rgba(0,0,0,0.7);animation:slideUp .2s ease;}',
+
+      '.gt-box-hdr{padding:16px 20px 12px;border-bottom:1px solid #334155;',
+      'display:flex;align-items:flex-start;justify-content:space-between;',
+      'position:sticky;top:0;background:#1e293b;z-index:1;}',
+
+      '.gt-box-body{padding:18px 20px;}',
+
+      '.gt-close{background:none;border:none;cursor:pointer;color:#64748b;',
+      'font-size:22px;line-height:1;padding:2px 6px;border-radius:4px;',
+      'transition:color .12s;}',
+      '.gt-close:hover{color:#f1f5f9;}',
+
+      // Section dans popup
+      '.gt-section{margin-bottom:16px;}',
+      '.gt-section-title{font-size:10px;font-weight:600;text-transform:uppercase;',
+      'letter-spacing:.08em;color:#64748b;margin-bottom:8px;}',
+
+      // Grid dates dans popup
+      '.gt-dates-grid{display:grid;grid-template-columns:90px 1fr;gap:5px 10px;font-size:13px;}',
+      '.gt-dates-grid .lbl{color:#64748b;font-size:11px;}',
+
+      // Barre de progression popup
+      '.gt-prog-bar{height:8px;background:#334155;border-radius:4px;overflow:hidden;margin-top:5px;}',
+      '.gt-prog-fill{height:100%;border-radius:4px;transition:width .4s ease;}',
+
+      // Incident item
+      '.gt-inc{display:flex;gap:8px;padding:8px 10px;background:rgba(255,255,255,0.03);',
+      'border-radius:6px;margin-bottom:5px;font-size:12px;align-items:flex-start;}',
+      '.gt-inc-dot{width:8px;height:8px;border-radius:50%;margin-top:3px;flex-shrink:0;}',
+
+      // Badge retard/avance inline
+      '.gt-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:100px;',
+      'font-size:11px;font-weight:700;}',
+      '.gt-badge-red{background:rgba(239,68,68,0.18);color:#ef4444;}',
+      '.gt-badge-green{background:rgba(16,185,129,0.15);color:#10b981;}',
+      '.gt-badge-blue{background:rgba(14,165,233,0.15);color:#0ea5e9;}',
+      '.gt-badge-gray{background:rgba(100,116,139,0.2);color:#94a3b8;}',
+      '.gt-badge-orange{background:rgba(249,115,22,0.18);color:#f97316;}',
+
+      // Légende
+      '.gt-legend{display:flex;flex-wrap:wrap;gap:12px 20px;padding:10px 14px;',
+      'background:#1e293b;border:1px solid #334155;border-radius:8px;',
+      'font-size:12px;color:#94a3b8;margin-bottom:14px;align-items:center;}',
+      '.gt-legend-item{display:flex;align-items:center;gap:6px;}',
+
+      // Row hover
+      '.gantt-row:hover{background:rgba(255,255,255,0.015);}',
+
+      // Preset buttons
+      '.gantt-preset{transition:background .12s,color .12s,border-color .12s;}',
+      '.gantt-preset.active{background:rgba(14,165,233,0.12)!important;border-color:rgba(14,165,233,0.4)!important;color:var(--accent)!important;}',
+    ].join('');
+    document.head.appendChild(_styleEl);
+  }
+
+  // ─── Init / Destroy ──────────────────────────────────────
+
+  function init() {
+    injectCSS();
+    var c = document.getElementById('page-container');
+    c.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Gantt prévisionnel</div>' +
+          '<div class="page-subtitle">Planifié · Réel · Projection · Cliquer une barre pour les détails</div>' +
+        '</div>' +
+        '<button class="btn btn-secondary btn-sm" id="gantt-refresh">↺ Rafraîchir</button>' +
+      '</div>' +
+      '<div class="filter-bar" style="flex-wrap:wrap;gap:10px 16px;">' +
+        // Presets
+        '<div style="display:flex;gap:4px;align-items:center;">' +
+          '<span style="font-size:11px;color:var(--text-muted);margin-right:2px;white-space:nowrap;">Période :</span>' +
+          '<button class="btn btn-ghost btn-sm gantt-preset" data-p="3s">3 sem.</button>' +
+          '<button class="btn btn-ghost btn-sm gantt-preset active" data-p="2m">2 mois</button>' +
+          '<button class="btn btn-ghost btn-sm gantt-preset" data-p="4m">4 mois</button>' +
+          '<button class="btn btn-ghost btn-sm gantt-preset" data-p="all">Tout</button>' +
+        '</div>' +
+        // Date range
+        '<div style="display:flex;gap:6px;align-items:center;">' +
+          '<label style="font-size:11px;color:var(--text-muted);white-space:nowrap;">Du</label>' +
+          '<input type="date" id="gantt-start" class="filter-input" style="width:130px;padding:4px 8px;">' +
+          '<label style="font-size:11px;color:var(--text-muted);white-space:nowrap;">au</label>' +
+          '<input type="date" id="gantt-end" class="filter-input" style="width:130px;padding:4px 8px;">' +
+        '</div>' +
+        // Filtre MSN
+        '<select id="gantt-produit" class="filter-select"><option value="">Tous les MSN</option></select>' +
+      '</div>' +
+      buildLegend() +
+      '<div id="gantt-wrapper">' + UI.spinner() + '</div>';
+
+    // Tooltip hover
+    _tipEl = document.createElement('div');
+    _tipEl.className = 'gt-tip';
+    document.body.appendChild(_tipEl);
+
+    // Popup clic
+    _detailEl = document.createElement('div');
+    _detailEl.className = 'gt-overlay';
+    _detailEl.style.display = 'none';
+    _detailEl.innerHTML = '<div class="gt-box" id="gt-detail-box"></div>';
+    _detailEl.addEventListener('click', function(e) {
+      if (e.target === _detailEl) closeDetail();
+    });
+    document.body.appendChild(_detailEl);
+
+    // Presets
+    document.querySelectorAll('.gantt-preset').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        document.querySelectorAll('.gantt-preset').forEach(function(b) { b.classList.remove('active'); });
+        this.classList.add('active');
+        _customStart = null; _customEnd = null;
+        _zoom = this.getAttribute('data-p');
+        renderGantt();
+      });
+    });
+
+    // Date range personnalisée
+    function onDateChange() {
+      var s = document.getElementById('gantt-start').value;
+      var e = document.getElementById('gantt-end').value;
+      if (s && e && s < e) {
+        _customStart = s; _customEnd = e;
+        document.querySelectorAll('.gantt-preset').forEach(function(b) { b.classList.remove('active'); });
+        renderGantt();
+      }
+    }
+    document.getElementById('gantt-start').addEventListener('change', onDateChange);
+    document.getElementById('gantt-end').addEventListener('change',   onDateChange);
+
+    document.getElementById('gantt-produit').addEventListener('change', function() { _filterProduit = this.value; renderGantt(); });
+    document.getElementById('gantt-refresh').addEventListener('click',  function() { App.invalidateCache(['getProduits','getSuivi','getAteliers','getIncidents','getLiens']); loadData(); });
+
+    loadData();
+  }
+
+  function destroy() {
+    if (_tipEl    && _tipEl.parentNode)    _tipEl.parentNode.removeChild(_tipEl);
+    if (_detailEl && _detailEl.parentNode) _detailEl.parentNode.removeChild(_detailEl);
+    if (_styleEl  && _styleEl.parentNode)  _styleEl.parentNode.removeChild(_styleEl);
+    _tipEl = _detailEl = _styleEl = null;
+    _tipStore = {}; _detailStore = {};
+  }
+
+  function buildLegend() {
+    return '<div class="gt-legend">' +
+      legendItem('border:1.5px dashed rgba(148,163,184,0.4);background:rgba(148,163,184,0.08);height:8px;', 'Plage prévue') +
+      legendItem('background:#10b981;height:10px;', 'Terminé dans les temps') +
+      legendItem('background:#ef4444;height:10px;', 'Terminé en retard') +
+      legendItem('background:#0ea5e9;height:10px;', 'En cours — dans les temps') +
+      legendItem('background:#f97316;height:10px;', 'En cours — en retard') +
+      legendItem('background:repeating-linear-gradient(45deg,rgba(239,68,68,0.8),rgba(239,68,68,0.8) 4px,rgba(185,28,28,0.6) 4px,rgba(185,28,28,0.6) 8px);height:10px;', 'Dépassement') +
+      legendItem('background:repeating-linear-gradient(45deg,rgba(139,92,246,0.3),rgba(139,92,246,0.3) 4px,rgba(139,92,246,0.08) 4px,rgba(139,92,246,0.08) 8px);border:1.5px dashed rgba(139,92,246,0.5);height:10px;', 'Projection future') +
+      '<span class="gt-legend-item"><span style="width:2px;height:14px;background:rgba(14,165,233,0.6);display:inline-block;border-radius:1px;"></span> Aujourd\'hui</span>' +
+      '<span class="gt-legend-item"><span style="width:2px;height:14px;background:#ef4444;display:inline-block;border-radius:1px;opacity:.7;"></span> Livraison prévue</span>' +
+    '</div>';
+  }
+
+  function legendItem(style, label) {
+    return '<span class="gt-legend-item">' +
+      '<span style="width:26px;border-radius:3px;display:inline-block;' + style + '"></span>' +
+      label + '</span>';
+  }
+
+  // ─── Données ─────────────────────────────────────────────
+
+  function loadData() {
+    document.getElementById('gantt-wrapper').innerHTML = UI.spinner();
+    _tipStore = {}; _detailStore = {};
+    var pending = 5;
+    function done() { if (--pending === 0) onDataLoaded(); }
+    function fail(e) { App.toast(e.message, 'error'); }
+    App.cachedRun('getProduits',  function(d){ _produits  = d; done(); }, fail);
+    App.cachedRun('getSuivi',     function(d){ _suivi     = d; done(); }, fail);
+    App.cachedRun('getAteliers',  function(d){ _ateliers  = d; done(); }, fail);
+    App.cachedRun('getIncidents', function(d){ _incidents = d; done(); }, fail);
+    App.cachedRun('getLiens',     function(d){ _liens     = d; done(); }, fail);
+  }
+
+  function onDataLoaded() {
+    var sel = document.getElementById('gantt-produit');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">Tous les MSN</option>';
+    _produits.forEach(function(p) {
+      var o = document.createElement('option');
+      o.value = p.id;
+      o.textContent = p.numero_serie + (p.variante ? ' · ' + p.variante : '');
+      if (String(p.id) === _filterProduit) o.selected = true;
+      sel.appendChild(o);
+    });
+
+    // Pré-remplir les date pickers avec la plage du preset actif (pour référence visuelle)
+    var today = new Date();
+    var defStart = addDays(today, -30);
+    var defEnd   = addDays(today, 60);
+    var startEl  = document.getElementById('gantt-start');
+    var endEl    = document.getElementById('gantt-end');
+    if (startEl && !startEl.value) startEl.value = defStart.toISOString().split('T')[0];
+    if (endEl   && !endEl.value)   endEl.value   = defEnd.toISOString().split('T')[0];
+
+    renderGantt();
+  }
+
+  // ─── Calcul plage "Tout" ─────────────────────────────────
+
+  function calcGlobalStart() {
+    var earliest = new Date();
+    _produits.forEach(function(p) {
+      if (p.date_entree) { var d = new Date(p.date_entree); if (d < earliest) earliest = d; }
+    });
+    _suivi.forEach(function(s) {
+      if (s.date_debut) { var d = new Date(s.date_debut); if (d < earliest) earliest = d; }
+    });
+    return addDays(earliest, -5);
+  }
+
+  function calcGlobalDays(start, today) {
+    var latest = addDays(today, 30);
+    _produits.forEach(function(p) {
+      if (p.date_livraison_prevue) { var d = new Date(p.date_livraison_prevue); if (d > latest) latest = d; }
+    });
+    return Math.max(30, Math.min(400, dayOffset(start, addDays(latest, 10))));
+  }
+
+  // ─── Rendu principal ─────────────────────────────────────
+
+  function renderGantt() {
+    _tipStore = {}; _detailStore = {};
+    var today = new Date(); today.setHours(0,0,0,0);
+    var startDate, nbDays;
+
+    if (_customStart && _customEnd) {
+      startDate = new Date(_customStart);
+      nbDays    = Math.max(7, Math.min(400, dayOffset(startDate, new Date(_customEnd))));
+    } else if (_zoom === '3s') {
+      startDate = addDays(today, -7);  nbDays = 21;
+    } else if (_zoom === '4m') {
+      startDate = addDays(today, -14); nbDays = 120;
+    } else if (_zoom === 'all') {
+      startDate = calcGlobalStart();
+      nbDays    = calcGlobalDays(startDate, today);
+    } else {  // '2m' par défaut — 30j d'historique + 60j futur
+      startDate = addDays(today, -30); nbDays = 90;
+    }
+
+    // Largeur par jour adaptée à la plage
+    DAY_W = nbDays <= 21  ? 32 :
+            nbDays <= 60  ? 24 :
+            nbDays <= 120 ? 16 :
+            nbDays <= 200 ? 12 : 8;
+
+    var prods = _produits.filter(function(p) {
+      return !_filterProduit || String(p.id) === String(_filterProduit);
+    });
+
+    var wrapper = document.getElementById('gantt-wrapper');
+    if (!prods.length) { wrapper.innerHTML = UI.emptyState('Aucun MSN trouvé.'); return; }
+
+    var totalW = LABEL_W + STAT_W + nbDays * DAY_W;
+    var html = '<div class="gantt-container" style="min-width:' + totalW + 'px;">';
+    html += buildHeader(startDate, nbDays, today);
+
+    prods.forEach(function(p) {
+      var sp = _suivi.filter(function(s){ return parseInt(s.produit_id) === parseInt(p.id); });
+      if (!sp.length) return;
+      html += buildMSNBlock(p, sp, startDate, nbDays, today);
+    });
+
+    html += '</div>';
+    wrapper.innerHTML = html;
+  }
+
+  // ─── Bloc MSN (header + lignes ateliers) ─────────────────
+
+  function buildMSNBlock(produit, sp, startDate, nbDays, today) {
+    var livrDate  = produit.date_livraison_prevue ? new Date(produit.date_livraison_prevue) : null;
+    var projEnd   = calcProjectedEnd(produit, sp, today);
+    var projRetard = (projEnd && livrDate) ? Math.round((projEnd - livrDate) / 86400000) : null;
+
+    // Calcul retard cumulé réel
+    var totalRetard = 0;
+    sp.forEach(function(s) {
+      if (!s.date_debut) return;
+      var a = findAtelier(s.atelier_id);
+      var temps = a ? parseFloat(a.temps_previsionnel_jours) || 1 : 1;
+      var finPrev = App.addJoursOuvres(new Date(s.date_debut), temps);
+      var finEff  = s.date_fin ? new Date(s.date_fin) : (s.statut === 'en_cours' ? today : null);
+      if (!finEff) return;
+      var diff = Math.round((finEff - finPrev) / 86400000);
+      if (diff > 0) totalRetard += diff;
+    });
+
+    var nbTermines = sp.filter(function(s){ return s.statut === 'terminé'; }).length;
+    var nbEnCours  = sp.filter(function(s){ return s.statut === 'en_cours'; }).length;
+    var allDone    = nbEnCours === 0 && sp.every(function(s){ return s.statut === 'terminé' || s.statut === 'planifié'; });
+
+    // Couleur + texte statut global
+    var gColor, gText;
+    if (allDone && totalRetard === 0)    { gColor = '#10b981'; gText = '✓ Terminé'; }
+    else if (totalRetard > 5)            { gColor = '#ef4444'; gText = '▼ +' + totalRetard + 'j retard'; }
+    else if (totalRetard > 0)            { gColor = '#f97316'; gText = '+' + totalRetard + 'j'; }
+    else if (nbEnCours > 0)              { gColor = '#0ea5e9'; gText = '▶ ' + nbEnCours + ' en cours'; }
+    else                                  { gColor = '#64748b'; gText = 'Planifié'; }
+
+    // Libellé projection
+    var projLabel = '';
+    if (projEnd) {
+      var pds = projEnd.toLocaleDateString('fr-FR', {day:'2-digit', month:'short', year:'2-digit'});
+      if (projRetard !== null && projRetard > 3) {
+        projLabel = '<span style="color:#ef4444;font-weight:600;">Fin proj. ' + pds + ' <span style="background:rgba(239,68,68,0.18);padding:1px 6px;border-radius:3px;">+' + projRetard + 'j vs livraison</span></span>';
+      } else if (projRetard !== null && projRetard > 0) {
+        projLabel = '<span style="color:#f97316;font-weight:600;">Fin proj. ' + pds + ' (+' + projRetard + 'j)</span>';
+      } else if (projRetard !== null) {
+        projLabel = '<span style="color:#10b981;">Fin proj. ' + pds + ' ✓</span>';
+      } else {
+        projLabel = '<span style="color:#64748b;">Fin proj. ' + pds + '</span>';
+      }
+    }
+
+    var todayOff = dayOffset(startDate, today);
+    var trackW   = nbDays * DAY_W;
+
+    var html = '';
+
+    // ── Header MSN ───────────────────────────────────────
+    html += '<div style="display:flex;background:rgba(14,165,233,0.07);' +
+      'border-top:2px solid rgba(14,165,233,0.22);border-bottom:1px solid var(--border);' +
+      'min-height:' + HDR_H + 'px;">';
+
+    // Label MSN
+    html += '<div class="gantt-label-col" style="display:flex;flex-direction:column;justify-content:center;gap:3px;padding:8px 14px;">';
+    html += '<div style="font-weight:700;font-size:13px;color:var(--accent);">' + esc(produit.numero_serie);
+    if (produit.variante) html += ' <span style="font-size:10px;font-weight:400;color:var(--text-muted);">' + esc(produit.variante) + '</span>';
+    html += '</div>';
+    if (livrDate) {
+      html += '<div style="font-size:10px;color:var(--text-muted);">Livr. ' + App.formatDate(produit.date_livraison_prevue);
+      if (produit.priorite) html += ' · <span style="text-transform:uppercase;font-size:9px;">' + esc(produit.priorite) + '</span>';
+      html += '</div>';
+    }
+    if (projLabel) html += '<div style="font-size:10px;">' + projLabel + '</div>';
+    html += '</div>';
+
+    // Stat MSN
+    html += '<div style="width:' + STAT_W + 'px;flex-shrink:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:6px 10px;border-right:1px solid var(--border);gap:3px;">';
+    html += '<span style="font-weight:700;font-size:13px;color:' + gColor + ';">' + gText + '</span>';
+    html += '<span style="font-size:10px;color:var(--text-muted);">' + nbTermines + '/' + sp.length + ' ateliers</span>';
+    html += '</div>';
+
+    // Track header (marqueurs today + livraison + projection)
+    html += '<div style="flex:1;position:relative;min-width:' + trackW + 'px;height:' + HDR_H + 'px;">';
+    // Colonnes week-end
+    html += buildWeekendBg(startDate, nbDays);
+    // Ligne today
+    if (todayOff >= 0 && todayOff < nbDays) {
+      html += '<div class="gt-today-line" style="left:' + (todayOff * DAY_W) + 'px;"></div>';
+      html += '<div style="position:absolute;left:' + (todayOff * DAY_W + 4) + 'px;top:6px;font-size:9px;font-weight:700;color:var(--accent);white-space:nowrap;">Aujourd\'hui</div>';
+    }
+    // Ligne livraison
+    if (livrDate) {
+      var livrOff = dayOffset(startDate, livrDate);
+      if (livrOff >= 0 && livrOff < nbDays) {
+        var lc = (projRetard !== null && projRetard > 0) ? '#ef4444' : '#10b981';
+        html += '<div class="gt-livr-line" style="left:' + (livrOff * DAY_W) + 'px;background:' + lc + ';"></div>';
+        html += '<div style="position:absolute;left:' + (livrOff * DAY_W + 4) + 'px;top:22px;font-size:9px;font-weight:600;color:' + lc + ';white-space:nowrap;">Livraison</div>';
+      }
+    }
+    // Ligne fin projetée
+    if (projEnd) {
+      var projOff = dayOffset(startDate, projEnd);
+      if (projOff >= 0 && projOff < nbDays) {
+        var pc = (projRetard !== null && projRetard > 0) ? '#f97316' : '#8b5cf6';
+        html += '<div style="position:absolute;left:' + (projOff * DAY_W) + 'px;top:0;bottom:0;width:2px;background:' + pc + ';opacity:0.6;pointer-events:none;z-index:5;border-right:2px dashed ' + pc + ';"></div>';
+        html += '<div style="position:absolute;left:' + (projOff * DAY_W + 4) + 'px;bottom:6px;font-size:9px;font-weight:600;color:' + pc + ';white-space:nowrap;">Fin proj.</div>';
+      }
+    }
+    html += '</div>';
+    html += '</div>'; // header MSN
+
+    // ── Lignes ateliers ──────────────────────────────────
+    sp.forEach(function(s) {
+      var a      = findAtelier(s.atelier_id);
+      var nom    = a ? a.nom : 'Poste #' + s.atelier_id;
+      var col    = a ? (a.couleur || '#3B82F6') : '#3B82F6';
+      var rowIncs = _incidents.filter(function(i) {
+        return parseInt(i.produit_id) === parseInt(s.produit_id) &&
+               parseInt(i.atelier_id) === parseInt(s.atelier_id);
+      });
+      var rs = calcRowStatus(s, a, today);
+
+      html += '<div class="gantt-row" style="height:' + ROW_H + 'px;">';
+
+      // Label atelier
+      html += '<div class="gantt-row-label" style="display:flex;align-items:center;gap:0;padding:8px 0 8px 0;">';
+      html += '<div style="width:4px;height:30px;background:' + col + ';border-radius:0 2px 2px 0;margin-right:10px;flex-shrink:0;"></div>';
+      html += '<div style="min-width:0;">';
+      html += '<div style="font-size:12px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(nom) + '</div>';
+      if (rowIncs.length) {
+        html += '<div style="font-size:10px;color:#f59e0b;margin-top:2px;">⚠ ' + rowIncs.length + ' incident' + (rowIncs.length > 1 ? 's' : '') + '</div>';
+      } else if (a) {
+        html += '<div style="font-size:10px;color:var(--text-muted);margin-top:2px;">' + parseFloat(a.temps_previsionnel_jours) + 'j prévus</div>';
+      }
+      html += '</div></div>';
+
+      // Statut badge
+      html += '<div style="width:' + STAT_W + 'px;flex-shrink:0;display:flex;align-items:center;padding:0 10px;border-right:1px solid var(--border);">';
+      html += buildStatutBadge(rs);
+      html += '</div>';
+
+      // Track barres
+      html += '<div style="position:relative;flex:1;height:100%;min-width:' + trackW + 'px;overflow:hidden;">';
+      html += buildBars(s, a, produit, startDate, nbDays, today, rowIncs, rs);
+      html += '</div>';
+
+      html += '</div>'; // gantt-row
+    });
+
+    // ── Lignes projection ──────────────────────────────
+    var projRows = buildProjectionRows(produit, sp, startDate, nbDays, today);
+    if (projRows) html += projRows;
+
+    return html;
+  }
+
+  // ─── Statut d'une ligne ───────────────────────────────────
+
+  function calcRowStatus(s, atelier, today) {
+    if (!s.date_debut) return { type: s.statut || 'planifié', diffJ: 0 };
+    var temps    = atelier ? parseFloat(atelier.temps_previsionnel_jours) || 1 : 1;
+    var planning = App.parsePlanning(atelier ? atelier.jours_travail : null);
+    var debutD   = new Date(s.date_debut);
+    var finPrev  = App.addJoursOuvres(debutD, temps, planning);
+    var finEff   = s.date_fin ? new Date(s.date_fin) : (s.statut === 'en_cours' ? today : null);
+    var diffJ    = finEff ? Math.round((finEff - finPrev) / 86400000) : 0;
+    return { type: s.statut, diffJ: diffJ, finPrev: finPrev, debutD: debutD };
+  }
+
+  function buildStatutBadge(rs) {
+    if (rs.type === 'planifié' || rs.type === 'planifie') {
+      return '<span class="gt-badge gt-badge-gray">Planifié</span>';
+    }
+    if (rs.type === 'terminé' || rs.type === 'termine') {
+      if (rs.diffJ > 2)  return '<span class="gt-badge gt-badge-red">+' + rs.diffJ + 'j</span>';
+      if (rs.diffJ < -1) return '<span class="gt-badge gt-badge-green">' + rs.diffJ + 'j ✓</span>';
+      return '<span style="color:#10b981;font-size:18px;line-height:1;">✓</span>';
+    }
+    if (rs.type === 'en_cours') {
+      if (rs.diffJ > 2)  return '<span class="gt-badge gt-badge-orange">+' + rs.diffJ + 'j</span>';
+      if (rs.diffJ > 0)  return '<span class="gt-badge gt-badge-red">+' + rs.diffJ + 'j</span>';
+      var restant = Math.round(-rs.diffJ);
+      return '<span class="gt-badge gt-badge-blue">~' + restant + 'j</span>';
+    }
+    return '';
+  }
+
+  // ─── Construction des barres ─────────────────────────────
+
+  function buildBars(s, atelier, produit, startDate, nbDays, today, incidents, rs) {
+    var html = '';
+    var trackW = nbDays * DAY_W;
+
+    // Week-end bg
+    html += buildWeekendBg(startDate, nbDays);
+
+    // Ligne aujourd'hui
+    var todayOff = dayOffset(startDate, today);
+    if (todayOff >= 0 && todayOff < nbDays) {
+      html += '<div class="gt-today-line" style="left:' + (todayOff * DAY_W) + 'px;"></div>';
+    }
+
+    if (!s.date_debut) return html;
+
+    var temps    = atelier ? parseFloat(atelier.temps_previsionnel_jours) || 1 : 1;
+    var col      = atelier ? (atelier.couleur || '#3B82F6') : '#3B82F6';
+    var planning = App.parsePlanning(atelier ? atelier.jours_travail : null);
+    var debutD   = new Date(s.date_debut);
+    var finPrev  = App.addJoursOuvres(debutD, temps, planning);
+    var finReel  = s.date_fin ? new Date(s.date_fin) : null;
+    var finEff   = finReel || (s.statut === 'en_cours' ? today : finPrev);
+
+    var lp = dayOffset(startDate, debutD);
+    var wp = Math.max(1, dayOffset(debutD, finPrev));
+    var lr = dayOffset(startDate, debutD);
+    var wr = Math.max(1, dayOffset(debutD, finEff));
+    var isLate   = finEff > finPrev;
+    var diffJ    = Math.round((finEff - finPrev) / 86400000);
+
+    // ── Barre ghost (théorique) ──────────────────────────
+    if (lp < nbDays && lp + wp > 0) {
+      var gL = Math.max(0, lp) * DAY_W;
+      var gW = Math.max(4, Math.min(nbDays - Math.max(0, lp), wp)) * DAY_W;
+      html += '<div class="gt-ghost" style="left:' + gL + 'px;width:' + gW + 'px;"></div>';
+    }
+
+    // ── Barre réelle ─────────────────────────────────────
+    if (lr < nbDays && lr + wr > 0) {
+      // Déterminer la couleur
+      var barColor;
+      if (s.statut === 'planifié' || s.statut === 'planifie') {
+        barColor = 'rgba(100,116,139,0.3)';
+      } else if (s.statut === 'terminé' || s.statut === 'termine') {
+        barColor = isLate ? '#ef4444' : '#10b981';
+      } else { // en_cours
+        barColor = isLate ? '#f97316' : col;
+      }
+
+      // Si retard ET dépassement visible : dessiner 2 segments
+      // Segment 1 : de debut → finPrev (couleur normale ou atténuée)
+      // Segment 2 : de finPrev → finEff (hachures rouge = overflow)
+      var fpOff = dayOffset(startDate, finPrev);
+
+      if (isLate && diffJ > 0 && fpOff >= 0 && fpOff < nbDays) {
+        // Segment principal (de début à fin prévue)
+        var s1L = Math.max(0, lr) * DAY_W;
+        var s1W = Math.max(2, (Math.min(nbDays, fpOff) - Math.max(0, lr))) * DAY_W;
+        if (s1W > 0) {
+          var tid1 = regTip(buildHoverTip(s, atelier, rs));
+          var did1 = regDetail(buildDetailHtml(s, atelier, produit, finPrev, today, incidents, rs));
+          html += '<div class="gt-bar" style="left:' + s1L + 'px;width:' + s1W + 'px;' +
+            'background:' + barColor + ';border-radius:5px 0 0 5px;" ' +
+            'onmouseover="PageGantt._tip(\'' + tid1 + '\')" onmousemove="PageGantt._mov(event)" onmouseout="PageGantt._out()" ' +
+            'onclick="PageGantt._detail(\'' + did1 + '\')">';
+          if (s.statut === 'en_cours') {
+            var pct = Math.min(100, Math.round((dayOffset(debutD, today) / temps) * 100));
+            html += '<div class="gt-prog" style="width:' + pct + '%;"></div>';
+            if (s1W > 36) html += '<span style="position:relative;z-index:1;font-size:10px;color:rgba(255,255,255,0.8);padding:0 6px;">' + pct + '%</span>';
+          }
+          html += '</div>';
+        }
+        // Segment overflow (de fin prévue à fin réelle)
+        var s2L = Math.max(0, fpOff) * DAY_W;
+        var s2W = Math.max(4, (Math.min(nbDays, lr + wr) - Math.max(0, fpOff))) * DAY_W;
+        if (s2W > 0 && fpOff < nbDays) {
+          var tid2 = regTip(buildHoverTip(s, atelier, rs));
+          var did2 = regDetail(buildDetailHtml(s, atelier, produit, finPrev, today, incidents, rs));
+          html += '<div class="gt-bar-overflow" style="left:' + s2L + 'px;width:' + s2W + 'px;" ' +
+            'onmouseover="PageGantt._tip(\'' + tid2 + '\')" onmousemove="PageGantt._mov(event)" onmouseout="PageGantt._out()" ' +
+            'onclick="PageGantt._detail(\'' + did2 + '\')">';
+          if (s2W > 28) html += '<span style="font-size:10px;font-weight:700;color:rgba(255,255,255,0.9);padding:0 5px;white-space:nowrap;">+' + diffJ + 'j</span>';
+          html += '</div>';
+        }
+      } else {
+        // Pas de retard ou retard hors vue : barre unique
+        var rL = Math.max(0, lr) * DAY_W;
+        var rW = Math.max(4, Math.min(nbDays - Math.max(0, lr), wr)) * DAY_W;
+        var borderRight = (!finReel && s.statut === 'en_cours') ? 'border-right:2px dashed rgba(255,255,255,0.3);' : '';
+        var tid3 = regTip(buildHoverTip(s, atelier, rs));
+        var did3 = regDetail(buildDetailHtml(s, atelier, produit, finPrev, today, incidents, rs));
+        html += '<div class="gt-bar" style="left:' + rL + 'px;width:' + rW + 'px;background:' + barColor + ';' + borderRight + '" ' +
+          'onmouseover="PageGantt._tip(\'' + tid3 + '\')" onmousemove="PageGantt._mov(event)" onmouseout="PageGantt._out()" ' +
+          'onclick="PageGantt._detail(\'' + did3 + '\')">';
+
+        if (s.statut === 'en_cours') {
+          var pct2 = Math.min(100, Math.round((dayOffset(debutD, today) / temps) * 100));
+          html += '<div class="gt-prog" style="width:' + pct2 + '%;"></div>';
+          if (rW > 36) html += '<span style="position:relative;z-index:1;font-size:10px;color:rgba(255,255,255,0.8);padding:0 6px;">' + pct2 + '%</span>';
+        } else if ((s.statut === 'terminé' || s.statut === 'termine') && !isLate && diffJ < -1) {
+          if (rW > 36) html += '<span style="font-size:10px;color:rgba(255,255,255,0.8);padding:0 6px;">' + diffJ + 'j</span>';
+        }
+        html += '</div>';
+      }
+
+      // Marqueur de fin prévue (ligne fine sur la barre)
+      if (fpOff > lr && fpOff < lr + wr && fpOff >= 0 && fpOff < nbDays) {
+        html += '<div class="gt-fp-line" style="left:' + (fpOff * DAY_W) + 'px;"></div>';
+      }
+    }
+
+    // ── Marqueurs incidents ────────────────────────────
+    incidents.forEach(function(inc) {
+      if (!inc.date) return;
+      var iOff = dayOffset(startDate, new Date(inc.date));
+      if (iOff < 0 || iOff >= nbDays) return;
+      var pCols = { critique:'#ef4444', haute:'#f59e0b', moyenne:'#0ea5e9', basse:'#64748b' };
+      var pCol  = pCols[inc.priorite] || '#f59e0b';
+      var resolved = inc.statut === 'résolu';
+      var size = resolved ? 10 : 14;
+      var lbl  = resolved ? '✓' : '!';
+      var top  = resolved ? 6 : 4;
+      html += '<div title="' + esc(inc.description) + ' (' + inc.impact_jours + 'j)' + (resolved ? ' — Résolu' : '') + '" ' +
+        'style="position:absolute;left:' + (iOff * DAY_W + DAY_W/2 - size/2) + 'px;top:' + top + 'px;' +
+        'width:' + size + 'px;height:' + size + 'px;background:' + (resolved ? '#334155' : pCol) + ';border-radius:50%;' +
+        'display:flex;align-items:center;justify-content:center;' +
+        'font-size:' + (resolved ? '7' : '9') + 'px;font-weight:700;color:' + (resolved ? '#64748b' : '#000') + ';' +
+        'z-index:6;cursor:default;opacity:' + (resolved ? '0.5' : '1') + ';">' + lbl + '</div>';
+    });
+
+    return html;
+  }
+
+  // ─── Lignes projection (ateliers futurs) ─────────────────
+
+  function buildProjectionRows(produit, sp, startDate, nbDays, today) {
+    var doneIds = sp.map(function(s){ return parseInt(s.atelier_id); });
+    var finParAtelier = {};
+
+    sp.forEach(function(s) {
+      var a    = findAtelier(s.atelier_id);
+      var temps = a ? parseFloat(a.temps_previsionnel_jours) || 1 : 1;
+      var plan  = App.parsePlanning(a ? a.jours_travail : null);
+      var aid   = parseInt(s.atelier_id);
+      if (s.statut === 'terminé' && s.date_fin) {
+        finParAtelier[aid] = new Date(s.date_fin);
+      } else if (s.statut === 'en_cours' && s.date_debut) {
+        var fp = App.addJoursOuvres(new Date(s.date_debut), temps, plan);
+        finParAtelier[aid] = fp > today ? fp : today;
+      }
+    });
+
+    var futurs = [];
+    var visited = {};
+
+    Object.keys(finParAtelier).forEach(function(aid) {
+      aid = parseInt(aid);
+      if (visited[aid]) return;
+      visited[aid] = true;
+      var queue = [{ id: aid, date: finParAtelier[aid] }];
+
+      while (queue.length) {
+        var cur = queue.shift();
+        _liens.filter(function(l){ return parseInt(l.atelier_source_id) === cur.id; }).forEach(function(l) {
+          var nid = parseInt(l.atelier_destination_id);
+          if (visited[nid]) return;
+          visited[nid] = true;
+          var na  = findAtelier(nid);
+          var nt  = na ? parseFloat(na.temps_previsionnel_jours) || 1 : 1;
+          var tr  = Math.ceil(parseFloat(l.temps_transfert_jours) || 0);
+
+          var np2 = App.parsePlanning(na ? na.jours_travail : null);
+          if (doneIds.indexOf(nid) === -1) {
+            var start = App.addJoursOuvres(cur.date, tr || 0, np2);
+            var end   = App.addJoursOuvres(start, nt, np2);
+            futurs.push({ atelier: na, startDate: start, endDate: end });
+            queue.push({ id: nid, date: end });
+          } else if (finParAtelier[nid]) {
+            queue.push({ id: nid, date: finParAtelier[nid] });
+          }
+        });
+      }
+    });
+
+    if (!futurs.length) return '';
+
+    var html = '';
+    futurs.forEach(function(f) {
+      if (!f.atelier) return;
+      var lp = dayOffset(startDate, f.startDate);
+      var wp = Math.max(1, dayOffset(f.startDate, f.endDate));
+      if (lp >= nbDays || lp + wp < 0) return;
+      var left  = Math.max(0, lp) * DAY_W;
+      var width = Math.max(4, Math.min(nbDays - Math.max(0, lp), wp)) * DAY_W;
+      var nom   = f.atelier.nom;
+      var nbj   = Math.round(parseFloat(f.atelier.temps_previsionnel_jours));
+
+      html += '<div class="gantt-row" style="height:48px;opacity:0.75;">';
+      // Label
+      html += '<div class="gantt-row-label" style="display:flex;align-items:center;">';
+      html += '<div style="width:4px;height:22px;background:#8b5cf6;border-radius:0 2px 2px 0;margin-right:10px;flex-shrink:0;opacity:0.5;"></div>';
+      html += '<div>';
+      html += '<div style="font-size:11px;color:var(--text-muted);font-style:italic;">' + esc(nom) + '</div>';
+      html += '<div style="font-size:10px;color:#8b5cf6;">proj. · ' + nbj + 'j</div>';
+      html += '</div></div>';
+      // Stat
+      html += '<div style="width:' + STAT_W + 'px;flex-shrink:0;border-right:1px solid var(--border);display:flex;align-items:center;padding:0 10px;">';
+      html += '<span class="gt-badge gt-badge-gray" style="font-style:italic;">' + nbj + 'j</span>';
+      html += '</div>';
+      // Track
+      html += '<div style="position:relative;flex:1;height:100%;min-width:' + (nbDays * DAY_W) + 'px;">';
+      html += buildWeekendBg(startDate, nbDays);
+      html += '<div class="gt-proj-bar" style="left:' + left + 'px;width:' + width + 'px;">';
+      if (width > 40) html += '<span style="font-size:10px;color:rgba(139,92,246,0.9);padding:0 8px;font-weight:500;">' + esc(nom) + '</span>';
+      html += '</div>';
+      html += '</div>';
+      html += '</div>';
+    });
+
+    return html;
+  }
+
+  // ─── Tooltip hover (léger) ────────────────────────────────
+
+  function regTip(html) {
+    var id = 'tp' + (++_tipCtr);
+    _tipStore[id] = html;
+    return id;
+  }
+
+  function buildHoverTip(s, atelier, rs) {
+    var nom    = atelier ? atelier.nom : 'Poste #' + s.atelier_id;
+    var temps  = atelier ? parseFloat(atelier.temps_previsionnel_jours) || 1 : 1;
+    var statusHtml;
+    if (rs.type === 'planifié' || rs.type === 'planifie') statusHtml = '<span style="color:#94a3b8;">Planifié</span>';
+    else if (rs.type === 'terminé' || rs.type === 'termine') {
+      statusHtml = rs.diffJ > 2
+        ? '<span style="color:#ef4444;font-weight:700;">Terminé — +' + rs.diffJ + 'j de retard</span>'
+        : '<span style="color:#10b981;font-weight:700;">Terminé ✓' + (rs.diffJ < -1 ? ' (' + rs.diffJ + 'j)' : '') + '</span>';
+    } else {
+      statusHtml = rs.diffJ > 0
+        ? '<span style="color:#f97316;font-weight:700;">En cours — +' + rs.diffJ + 'j de retard</span>'
+        : '<span style="color:#0ea5e9;font-weight:700;">En cours</span>';
+    }
+    return '<div style="font-weight:600;margin-bottom:4px;">' + esc(nom) + '</div>' +
+      statusHtml +
+      '<div style="margin-top:5px;color:#64748b;font-size:11px;">Prévu : ' + temps + 'j · Cliquer pour détails</div>';
+  }
+
+  // ─── Popup clic (détail complet) ─────────────────────────
+
+  function regDetail(html) {
+    var id = 'dt' + (++_tipCtr);
+    _detailStore[id] = html;
+    return id;
+  }
+
+  function buildDetailHtml(s, atelier, produit, finPrev, today, incidents, rs) {
+    var nom    = atelier ? atelier.nom : 'Poste #' + s.atelier_id;
+    var temps  = atelier ? parseFloat(atelier.temps_previsionnel_jours) || 1 : 1;
+    var finEff = s.date_fin ? new Date(s.date_fin) : today;
+    var diffJ  = rs.diffJ;
+
+    // Badge statut
+    var statusBadge;
+    if (rs.type === 'planifié' || rs.type === 'planifie') {
+      statusBadge = '<span class="gt-badge gt-badge-gray">Planifié</span>';
+    } else if (rs.type === 'terminé' || rs.type === 'termine') {
+      statusBadge = diffJ > 2
+        ? '<span class="gt-badge gt-badge-red">Terminé — +' + diffJ + 'j de retard</span>'
+        : (diffJ < -1
+          ? '<span class="gt-badge gt-badge-green">Terminé avec ' + Math.abs(diffJ) + 'j d\'avance</span>'
+          : '<span class="gt-badge gt-badge-green">Terminé dans les temps ✓</span>');
+    } else {
+      statusBadge = diffJ > 0
+        ? '<span class="gt-badge gt-badge-orange">En cours — +' + diffJ + 'j de retard</span>'
+        : '<span class="gt-badge gt-badge-blue">En cours</span>';
+    }
+
+    var html = '';
+
+    // Header
+    html += '<div class="gt-box-hdr">';
+    html += '<div>';
+    html += '<div style="font-size:14px;font-weight:700;color:var(--accent);">' + esc(produit.numero_serie) + '</div>';
+    html += '<div style="font-size:16px;font-weight:600;color:var(--text-primary);margin-top:2px;">' + esc(nom) + '</div>';
+    html += '<div style="margin-top:8px;">' + statusBadge + '</div>';
+    html += '</div>';
+    html += '<button class="gt-close" onclick="PageGantt._closeDetail()">×</button>';
+    html += '</div>';
+
+    // Body
+    html += '<div class="gt-box-body">';
+
+    // Dates
+    html += '<div class="gt-section">';
+    html += '<div class="gt-section-title">Planification</div>';
+    html += '<div class="gt-dates-grid">';
+    html += '<span class="lbl">Début</span><span>' + App.formatDate(s.date_debut) + '</span>';
+    html += '<span class="lbl">Fin prévue</span><span>' + App.formatDate(finPrev.toISOString().split('T')[0]) +
+      ' <span style="color:var(--text-muted);font-size:11px;">(' + temps + 'j)</span></span>';
+    html += '<span class="lbl">Fin réelle</span><span>' +
+      (s.date_fin
+        ? App.formatDate(s.date_fin)
+        : '<span style="color:#0ea5e9;">en cours…</span>') + '</span>';
+    if (diffJ !== 0 && (rs.type === 'terminé' || rs.type === 'en_cours')) {
+      html += '<span class="lbl">Écart</span><span style="color:' + (diffJ > 0 ? '#ef4444' : '#10b981') + ';font-weight:700;">' +
+        (diffJ > 0 ? '+' : '') + diffJ + ' jours</span>';
+    }
+    html += '</div>';
+    html += '</div>';
+
+    // Progression (si en cours)
+    if (s.statut === 'en_cours') {
+      var joursEcoules = Math.max(0, Math.round((today - new Date(s.date_debut)) / 86400000));
+      var pct = Math.min(120, Math.round((joursEcoules / temps) * 100));
+      var pctColor = pct > 100 ? '#ef4444' : (pct > 75 ? '#f97316' : '#0ea5e9');
+      html += '<div class="gt-section">';
+      html += '<div class="gt-section-title">Progression estimée</div>';
+      html += '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);margin-bottom:6px;">';
+      html += '<span>' + joursEcoules + 'j écoulés / ' + temps + 'j prévus</span>';
+      html += '<span style="color:' + pctColor + ';font-weight:700;">' + Math.min(pct, 100) + '%</span>';
+      html += '</div>';
+      html += '<div class="gt-prog-bar"><div class="gt-prog-fill" style="width:' + Math.min(100, pct) + '%;background:' + pctColor + ';"></div></div>';
+      if (pct > 100) {
+        html += '<div style="margin-top:6px;font-size:11px;color:#ef4444;">⚠ Dépassement du temps prévu de ' + (pct - 100) + '%</div>';
+      }
+      html += '</div>';
+    }
+
+    // Atelier infos
+    if (atelier) {
+      html += '<div class="gt-section">';
+      html += '<div class="gt-section-title">Atelier</div>';
+      html += '<div class="gt-dates-grid">';
+      if (atelier.equipe) html += '<span class="lbl">Équipe</span><span>' + esc(atelier.equipe) + '</span>';
+      if (atelier.effectif) html += '<span class="lbl">Effectif</span><span>' + atelier.effectif + ' pers.</span>';
+      html += '</div></div>';
+    }
+
+    // Notes
+    if (s.notes) {
+      html += '<div class="gt-section">';
+      html += '<div class="gt-section-title">Notes</div>';
+      html += '<div style="font-size:12px;color:var(--text-secondary);font-style:italic;padding:8px 10px;background:rgba(255,255,255,0.04);border-radius:6px;">' + esc(s.notes) + '</div>';
+      html += '</div>';
+    }
+
+    // Validé par
+    if (s.valide_par) {
+      html += '<div style="font-size:11px;color:var(--text-muted);margin-bottom:12px;">✓ Validé par ' + esc(s.valide_par.split('@')[0]) + '</div>';
+    }
+
+    // Incidents
+    if (incidents.length) {
+      html += '<div class="gt-section">';
+      html += '<div class="gt-section-title">Incidents (' + incidents.length + ')</div>';
+      var pCols = { critique:'#ef4444', haute:'#f59e0b', moyenne:'#0ea5e9', basse:'#64748b' };
+      incidents.forEach(function(inc) {
+        var ic = pCols[inc.priorite] || '#f59e0b';
+        html += '<div class="gt-inc">';
+        html += '<div class="gt-inc-dot" style="background:' + ic + ';"></div>';
+        html += '<div style="flex:1;">';
+        html += '<div style="font-size:12px;color:var(--text-primary);">' + esc(inc.description) + '</div>';
+        html += '<div style="font-size:11px;color:var(--text-muted);margin-top:3px;">';
+        html += esc(inc.date) + ' · impact <strong style="color:' + ic + ';">' + inc.impact_jours + 'j</strong>';
+        html += ' · <span style="text-transform:uppercase;font-size:10px;">' + esc(inc.priorite) + '</span>';
+        html += ' · ' + (inc.statut === 'résolu' ? '<span style="color:#10b981;">Résolu</span>' : '<span style="color:#f59e0b;">En cours</span>');
+        html += '</div></div></div>';
+      });
+      html += '</div>';
+    }
+
+    html += '</div>'; // gt-box-body
+
+    return html;
+  }
+
+  // ─── Projection de fin (BFS) ─────────────────────────────
+
+  function calcProjectedEnd(produit, sp, today) {
+    if (!sp.length) return null;
+    var finParAtelier = {};
+    sp.forEach(function(s) {
+      var a    = findAtelier(s.atelier_id);
+      var temps = a ? parseFloat(a.temps_previsionnel_jours) || 1 : 1;
+      var plan  = App.parsePlanning(a ? a.jours_travail : null);
+      var aid   = parseInt(s.atelier_id);
+      if (s.statut === 'terminé' && s.date_fin) {
+        finParAtelier[aid] = new Date(s.date_fin);
+      } else if (s.statut === 'en_cours' && s.date_debut) {
+        var fp = App.addJoursOuvres(new Date(s.date_debut), temps, plan);
+        finParAtelier[aid] = fp > today ? fp : today;
+      }
+    });
+    if (!Object.keys(finParAtelier).length) return null;
+
+    var projectedDates = [];
+    var globalVisited  = {};
+
+    Object.keys(finParAtelier).forEach(function(aid) {
+      aid = parseInt(aid);
+      if (globalVisited[aid]) return;
+      var queue   = [{ id: aid, date: finParAtelier[aid] }];
+      var visited = {}; visited[aid] = true;
+
+      while (queue.length) {
+        var cur   = queue.shift();
+        var nexts = _liens.filter(function(l){ return parseInt(l.atelier_source_id) === cur.id; });
+        if (!nexts.length) { projectedDates.push(cur.date); continue; }
+        var pushed = false;
+        nexts.forEach(function(l) {
+          var nid = parseInt(l.atelier_destination_id);
+          if (visited[nid]) return;
+          visited[nid] = true; globalVisited[nid] = true;
+          pushed = true;
+          if (finParAtelier[nid]) {
+            var d = finParAtelier[nid];
+            queue.push({ id: nid, date: d > cur.date ? d : cur.date });
+          } else {
+            var na = findAtelier(nid);
+            var nt = na ? parseFloat(na.temps_previsionnel_jours) || 1 : 1;
+            var np = App.parsePlanning(na ? na.jours_travail : null);
+            var tr = Math.ceil(parseFloat(l.temps_transfert_jours) || 0);
+            queue.push({ id: nid, date: App.addJoursOuvres(cur.date, nt + tr, np) });
+          }
+        });
+        if (!pushed) projectedDates.push(cur.date);
+      }
+    });
+
+    if (!projectedDates.length) return null;
+    return projectedDates.reduce(function(max, d){ return d > max ? d : max; }, projectedDates[0]);
+  }
+
+  // ─── En-tête Gantt (dates) ────────────────────────────────
+
+  function buildHeader(startDate, nbDays, today) {
+    // Ligne des mois
+    var monthsHtml = '', curMonth = -1, ms = 0, mc = 0;
+    for (var i = 0; i < nbDays; i++) {
+      var d = addDays(startDate, i);
+      if (d.getMonth() !== curMonth) {
+        if (curMonth !== -1) monthsHtml += monthCell(startDate, ms, mc);
+        curMonth = d.getMonth(); ms = i; mc = 1;
+      } else mc++;
+    }
+    monthsHtml += monthCell(startDate, ms, mc);
+
+    // Ligne des jours
+    var daysHtml = '';
+    for (var j = 0; j < nbDays; j++) {
+      var d2   = addDays(startDate, j);
+      var isWE = d2.getDay() === 0 || d2.getDay() === 6;
+      var isT  = d2.toDateString() === today.toDateString();
+      var bg   = isT ? 'background:rgba(14,165,233,0.15);' : (isWE ? 'background:rgba(0,0,0,0.07);' : '');
+      var fc   = isT ? 'color:var(--accent);font-weight:700;' : (isWE ? 'color:rgba(100,116,139,0.4);' : 'color:var(--text-muted);');
+      daysHtml += '<div style="flex-shrink:0;width:' + DAY_W + 'px;text-align:center;font-size:10px;' +
+        'padding:3px 0;box-sizing:border-box;border-right:1px solid rgba(51,65,85,0.25);' + bg + fc + '">' +
+        d2.getDate() + '</div>';
+    }
+
+    return '<div class="gantt-header-row" style="position:sticky;top:0;z-index:10;">' +
+      '<div class="gantt-label-col" style="border-right:1px solid var(--border);height:auto;display:flex;align-items:center;' +
+        'font-size:10px;font-weight:600;text-transform:uppercase;color:var(--text-muted);letter-spacing:.06em;">Poste</div>' +
+      '<div style="width:' + STAT_W + 'px;flex-shrink:0;border-right:1px solid var(--border);background:var(--bg-card2);' +
+        'display:flex;align-items:center;padding:0 10px;font-size:10px;font-weight:600;text-transform:uppercase;color:var(--text-muted);">Écart</div>' +
+      '<div style="display:flex;flex-direction:column;flex:1;">' +
+        '<div style="display:flex;">' + monthsHtml + '</div>' +
+        '<div style="display:flex;">' + daysHtml + '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function monthCell(startDate, si, count) {
+    var d   = addDays(startDate, si);
+    var lbl = d.toLocaleDateString('fr-FR', { month: 'long', year: '2-digit' });
+    return '<div style="flex-shrink:0;width:' + (count * DAY_W) + 'px;padding:4px 8px;font-size:11px;' +
+      'font-weight:600;color:var(--text-primary);border-right:1px solid var(--border);border-bottom:1px solid var(--border);">' +
+      lbl + '</div>';
+  }
+
+  // ─── Week-end background ──────────────────────────────────
+
+  function buildWeekendBg(startDate, nbDays) {
+    var html = '';
+    for (var i = 0; i < nbDays; i++) {
+      var d = addDays(startDate, i);
+      if (d.getDay() === 0 || d.getDay() === 6) {
+        html += '<div style="position:absolute;left:' + (i * DAY_W) + 'px;top:0;bottom:0;width:' + DAY_W + 'px;' +
+          'background:rgba(0,0,0,0.05);pointer-events:none;z-index:0;"></div>';
+      }
+    }
+    return html;
+  }
+
+  // ─── Utilitaires ─────────────────────────────────────────
+
+  function findAtelier(id) {
+    return _ateliers.find(function(x){ return parseInt(x.id) === parseInt(id); }) || null;
+  }
+
+  function addDays(date, n) { var d = new Date(date); d.setDate(d.getDate() + n); return d; }
+
+  function dayOffset(from, to) {
+    var f = new Date(from); f.setHours(0,0,0,0);
+    var t = new Date(to);   t.setHours(0,0,0,0);
+    return Math.round((t - f) / 86400000);
+  }
+
+  function esc(s) {
+    return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  // ─── API publique ─────────────────────────────────────────
+
+  return {
+    init:    init,
+    destroy: destroy,
+
+    // Tooltip hover
+    _tip: function(id) {
+      if (!_tipEl || !_tipStore[id]) return;
+      _tipEl.innerHTML = _tipStore[id];
+      _tipEl.style.display = 'block';
+    },
+    _mov: function(e) {
+      if (!_tipEl || _tipEl.style.display === 'none') return;
+      var x = e.clientX + 18, y = e.clientY - 14;
+      if (x + 240 > window.innerWidth)  x = e.clientX - 258;
+      if (y + 120 > window.innerHeight) y = e.clientY - 130;
+      _tipEl.style.left = x + 'px';
+      _tipEl.style.top  = y + 'px';
+    },
+    _out: function() { if (_tipEl) _tipEl.style.display = 'none'; },
+
+    // Popup clic
+    _detail: function(id) {
+      if (!_detailEl || !_detailStore[id]) return;
+      if (_tipEl) _tipEl.style.display = 'none';
+      var box = document.getElementById('gt-detail-box');
+      if (box) box.innerHTML = _detailStore[id];
+      _detailEl.style.display = 'flex';
+    },
+    _closeDetail: closeDetail
+  };
+
+  function closeDetail() {
+    if (_detailEl) _detailEl.style.display = 'none';
+  }
+
+})();
+</script>

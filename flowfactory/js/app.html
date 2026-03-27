@@ -1,0 +1,386 @@
+<script>
+// ============================================================
+// app.html — Routeur SPA et logique principale côté client
+// ============================================================
+
+var App = (function() {
+  'use strict';
+
+  // État global de l'application
+  var state = {
+    user: null,
+    config: {},
+    currentPage: null,
+    initialized: false
+  };
+
+  // Cache client-side — évite les appels répétés au serveur lors des changements d'onglet
+  var _cache = {};
+
+  // Registre des pages disponibles
+  var pages = {
+    dashboard: { init: function() { if (window.PageDashboard) PageDashboard.init(); } },
+    gantt:     { init: function() { if (window.PageGantt)     PageGantt.init();     } },
+    produits:  { init: function() { if (window.PageProduits)  PageProduits.init();  } },
+    incidents: { init: function() { if (window.PageIncidents) PageIncidents.init(); } },
+    ateliers:  { init: function() { if (window.PageAteliers)  PageAteliers.init();  } },
+    roles:     { init: function() { if (window.PageRoles)     PageRoles.init();     } },
+    config:    { init: function() { if (window.PageConfig)    PageConfig.init();    } }
+  };
+
+  /**
+   * Point d'entrée : charge la config et initialise l'app.
+   */
+  function boot() {
+    google.script.run
+      .withSuccessHandler(onConfigLoaded)
+      .withFailureHandler(onBootError)
+      .getAppConfig();
+  }
+
+  /**
+   * Affiche la page "Accès refusé" à la place de l'app.
+   */
+  function showAccessDenied(email) {
+    document.getElementById('loading-screen').innerHTML =
+      '<div class="loading-content" style="text-align:center;max-width:400px;">' +
+      '<svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="1.5" style="margin-bottom:16px;">' +
+      '<circle cx="12" cy="12" r="10"/><rect x="9" y="7" width="6" height="8" rx="1"/>' +
+      '<path d="M9 11a3 3 0 0 1 6 0"/></svg>' +
+      '<p style="font-size:18px;font-weight:600;margin-bottom:8px;">Accès non autorisé</p>' +
+      '<p style="font-size:13px;opacity:0.7;line-height:1.6;">' +
+      'Le compte <strong>' + (email || '') + '</strong><br>' +
+      'n\'est pas autorisé à accéder à FlowFactory.<br>' +
+      'Contactez votre administrateur pour obtenir un accès.' +
+      '</p>' +
+      '</div>';
+  }
+
+  function onConfigLoaded(appConfig) {
+    // Accès refusé : l'email n'est pas dans la table Utilisateurs
+    if (appConfig.error === 'ACCESS_DENIED') {
+      showAccessDenied(appConfig.email);
+      return;
+    }
+
+    state.user = appConfig.user;
+    state.config = appConfig.config;
+    state.initialized = true;
+
+    // Met à jour l'UI utilisateur
+    document.getElementById('user-email').textContent = state.user.email;
+    document.getElementById('user-role').textContent = state.user.role_nom;
+    document.getElementById('user-avatar').textContent = state.user.email.charAt(0).toUpperCase();
+
+    // Nom de l'usine dans la sidebar
+    var factoryName = state.config.nom_usine || 'Usine';
+    document.getElementById('sidebar-factory-name').textContent = factoryName;
+
+    // Filtre les liens de nav selon les permissions
+    buildNav();
+
+    // Masque le loading, affiche l'app
+    document.getElementById('loading-screen').style.display = 'none';
+    document.getElementById('app').style.display = 'flex';
+
+    // Navigue vers la première page accessible
+    navigateToDefault();
+  }
+
+  function onBootError(error) {
+    document.getElementById('loading-screen').innerHTML =
+      '<div class="loading-content" style="color:#ef4444;">' +
+      '<p style="font-size:18px;margin-bottom:8px;">Erreur de chargement</p>' +
+      '<p style="font-size:13px;opacity:0.7;">' + (error.message || error) + '</p>' +
+      '<button onclick="location.reload()" style="margin-top:20px;padding:10px 20px;background:#0ea5e9;color:white;border:none;border-radius:8px;cursor:pointer;">Réessayer</button>' +
+      '</div>';
+  }
+
+  /**
+   * Construit la navigation en masquant les liens non autorisés.
+   */
+  function buildNav() {
+    var navItems = document.querySelectorAll('.nav-item[data-perm]');
+    navItems.forEach(function(item) {
+      var perm = item.getAttribute('data-perm');
+      if (!hasPermission(perm)) {
+        item.style.display = 'none';
+      } else {
+        item.addEventListener('click', function(e) {
+          e.preventDefault();
+          navigate(item.getAttribute('data-page'));
+        });
+      }
+    });
+  }
+
+  /**
+   * Navigue vers la première page accessible.
+   */
+  function navigateToDefault() {
+    var order = ['dashboard', 'gantt', 'produits', 'incidents', 'ateliers', 'roles', 'config'];
+    for (var i = 0; i < order.length; i++) {
+      var page = order[i];
+      var navItem = document.querySelector('.nav-item[data-page="' + page + '"]');
+      if (navItem && navItem.style.display !== 'none') {
+        navigate(page);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Navigue vers une page par son nom.
+   */
+  function navigate(pageName) {
+    if (!pages[pageName]) return;
+
+    // Appelle destroy() sur la page courante si elle en a une (cleanup listeners, etc.)
+    if (state.currentPage && window['Page' + capitalizeFirst(state.currentPage)] &&
+        typeof window['Page' + capitalizeFirst(state.currentPage)].destroy === 'function') {
+      window['Page' + capitalizeFirst(state.currentPage)].destroy();
+    }
+
+    // Met à jour l'état actif dans la sidebar
+    document.querySelectorAll('.nav-item').forEach(function(el) {
+      el.classList.remove('active');
+    });
+    var activeNav = document.querySelector('.nav-item[data-page="' + pageName + '"]');
+    if (activeNav) activeNav.classList.add('active');
+
+    // Vide le container et initialise la nouvelle page
+    var container = document.getElementById('page-container');
+    container.innerHTML = '';
+
+    state.currentPage = pageName;
+    pages[pageName].init();
+  }
+
+  /**
+   * Vérifie si l'utilisateur a une permission.
+   */
+  function hasPermission(perm) {
+    if (!state.user) return false;
+    return state.user.permissions.indexOf(perm) !== -1;
+  }
+
+  /**
+   * Retourne l'état courant de l'app (user, config).
+   */
+  function getState() { return state; }
+
+  // ─── Modal générique ──────────────────────────────────────
+
+  function openModal(title, bodyHtml, footerHtml, large) {
+    document.getElementById('modal-title').textContent = title;
+    document.getElementById('modal-body').innerHTML = bodyHtml;
+    document.getElementById('modal-footer').innerHTML = footerHtml || '';
+    if (large) {
+      document.getElementById('modal-box').classList.add('modal-box-lg');
+    } else {
+      document.getElementById('modal-box').classList.remove('modal-box-lg');
+    }
+    document.getElementById('modal-overlay').style.display = 'flex';
+  }
+
+  function closeModal() {
+    document.getElementById('modal-overlay').style.display = 'none';
+  }
+
+  // Ferme le modal en cliquant l'overlay
+  document.getElementById('modal-overlay').addEventListener('click', function(e) {
+    if (e.target === this) closeModal();
+  });
+
+  // ─── Toasts ───────────────────────────────────────────────
+
+  function toast(message, type) {
+    type = type || 'info';
+    var icons = { success: '✓', error: '✕', info: 'ℹ' };
+    var container = document.getElementById('toast-container');
+    var el = document.createElement('div');
+    el.className = 'toast toast-' + type;
+    el.innerHTML = '<span>' + (icons[type] || '') + '</span><span>' + message + '</span>';
+    container.appendChild(el);
+    setTimeout(function() {
+      el.style.animation = 'none';
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.3s';
+      setTimeout(function() { container.removeChild(el); }, 300);
+    }, 3500);
+  }
+
+  // ─── Utilitaires de formatage ─────────────────────────────
+
+  function formatDate(dateStr) {
+    if (!dateStr) return '—';
+    var d = new Date(dateStr);
+    return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  }
+
+  function formatDateShort(dateStr) {
+    if (!dateStr) return '—';
+    var d = new Date(dateStr);
+    return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+  }
+
+  function badgeStatut(statut) {
+    var map = {
+      'terminé':  'badge-success',
+      'en_cours': 'badge-accent',
+      'planifié': 'badge-muted',
+      'résolu':   'badge-success',
+      'critique': 'badge-danger',
+      'haute':    'badge-warning',
+      'moyenne':  'badge-accent',
+      'basse':    'badge-muted'
+    };
+    return '<span class="badge ' + (map[statut] || 'badge-muted') + '">' + statut + '</span>';
+  }
+
+  function badgePriorite(priorite) {
+    var map = {
+      'critique': 'badge-danger',
+      'haute':    'badge-warning',
+      'moyenne':  'badge-accent',
+      'basse':    'badge-muted'
+    };
+    return '<span class="badge ' + (map[priorite] || 'badge-muted') + '">' + priorite + '</span>';
+  }
+
+  /**
+   * Parse le champ jours_travail d'un atelier (JSON string → objet).
+   * Retourne null si absent (fallback = lun-ven).
+   */
+  function parsePlanning(jt) {
+    if (!jt) return null;
+    if (typeof jt === 'object') return jt;
+    try { return JSON.parse(jt); } catch(e) { return null; }
+  }
+
+  /**
+   * Calcule le nombre de jours ouvrés entre deux dates.
+   * planning optionnel (objet {0:'',1:'1/8',...}) — sans lui : lun-ven.
+   */
+  function joursOuvres(debut, fin, planning) {
+    var d = new Date(debut);
+    var f = new Date(fin);
+    var count = 0;
+    while (d < f) {
+      var day = d.getDay();
+      var work = planning ? !!planning[String(day)] : (day !== 0 && day !== 6);
+      if (work) count++;
+      d.setDate(d.getDate() + 1);
+    }
+    return count;
+  }
+
+  /**
+   * Ajoute N jours ouvrés à une date.
+   * planning optionnel (objet {0:'',1:'1/8',...}) — sans lui : lun-ven.
+   */
+  function addJoursOuvres(startDate, days, planning) {
+    var d = new Date(startDate);
+    var added = 0;
+    while (added < days) {
+      d.setDate(d.getDate() + 1);
+      var day = d.getDay();
+      var work = planning ? !!planning[String(day)] : (day !== 0 && day !== 6);
+      if (work) added++;
+    }
+    return d;
+  }
+
+  function capitalizeFirst(str) {
+    return str.charAt(0).toUpperCase() + str.slice(1);
+  }
+
+  // ─── Unités de temps ─────────────────────────────────────
+
+  /**
+   * Convertit une valeur en jours vers l'unité configurée.
+   * unite : 'j' | 'h' | 'min' | 's'
+   */
+  function daysToUnit(days, unite) {
+    var d = parseFloat(days) || 0;
+    if (!unite || unite === 'j') return Math.round(d * 100) / 100;
+    if (unite === 'h')   return Math.round(d * 24 * 10) / 10;
+    if (unite === 'min') return Math.round(d * 1440);
+    if (unite === 's')   return Math.round(d * 86400);
+    return d;
+  }
+
+  /** Convertit une valeur dans l'unité configurée vers des jours. */
+  function unitToDays(val, unite) {
+    var v = parseFloat(val) || 0;
+    if (!unite || unite === 'j') return v;
+    if (unite === 'h')   return v / 24;
+    if (unite === 'min') return v / 1440;
+    if (unite === 's')   return v / 86400;
+    return v;
+  }
+
+  /** Retourne le suffixe de l'unité ('j', 'h', 'min', 's'). */
+  function unitLabel(unite) {
+    return { j: 'j', h: 'h', min: 'min', s: 's' }[unite] || 'j';
+  }
+
+  // ─── Cache serveur ────────────────────────────────────────
+
+  /**
+   * Appelle une fonction serveur en utilisant le cache client (TTL 45s par défaut).
+   * Remplace les appels directs google.script.run pour les lectures.
+   * Usage : App.cachedRun('getProduits', function(data) { ... }, onErr);
+   */
+  function cachedRun(fnName, successFn, failureFn, ttl) {
+    ttl = (ttl !== undefined) ? ttl : 45000;
+    var now = Date.now();
+    var entry = _cache[fnName];
+    if (entry && (now - entry.ts) < ttl) {
+      successFn(entry.data);
+      return;
+    }
+    google.script.run
+      .withSuccessHandler(function(data) {
+        _cache[fnName] = { data: data, ts: Date.now() };
+        successFn(data);
+      })
+      .withFailureHandler(failureFn || function(e) { toast(e.message || String(e), 'error'); })
+      [fnName]();
+  }
+
+  /**
+   * Invalide les entrées du cache après une mutation.
+   * Si fnNames est omis, vide tout le cache.
+   */
+  function invalidateCache(fnNames) {
+    if (!fnNames) { _cache = {}; return; }
+    fnNames.forEach(function(k) { delete _cache[k]; });
+  }
+
+  // Lance l'app au chargement
+  window.addEventListener('load', boot);
+
+  // API publique
+  return {
+    navigate: navigate,
+    hasPermission: hasPermission,
+    getState: getState,
+    openModal: openModal,
+    closeModal: closeModal,
+    toast: toast,
+    formatDate: formatDate,
+    formatDateShort: formatDateShort,
+    badgeStatut: badgeStatut,
+    badgePriorite: badgePriorite,
+    joursOuvres: joursOuvres,
+    addJoursOuvres: addJoursOuvres,
+    cachedRun: cachedRun,
+    invalidateCache: invalidateCache,
+    daysToUnit: daysToUnit,
+    unitToDays: unitToDays,
+    unitLabel: unitLabel,
+    parsePlanning: parsePlanning
+  };
+})();
+</script>

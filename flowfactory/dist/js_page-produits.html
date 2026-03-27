@@ -1,0 +1,581 @@
+<script>
+// ============================================================
+// page-produits.html — Suivi MSN : timeline, validation manuelle
+// ============================================================
+
+var PageProduits = (function() {
+  'use strict';
+
+  var _produits  = [];
+  var _suivi     = [];
+  var _ateliers  = [];
+  var _incidents = [];
+  var _filter   = '';
+  var _filterPriorite = '';
+  var _expanded = {};  // id → true si la carte est dépliée
+
+  function init() {
+    var container = document.getElementById('page-container');
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div><div class="page-title">Produits</div><div class="page-subtitle">Suivi de production par MSN</div></div>' +
+        (App.hasPermission('editer_produits')
+          ? '<button class="btn btn-primary" id="btn-add-produit">+ Nouveau MSN</button>'
+          : '') +
+      '</div>' +
+      '<div class="filter-bar">' +
+        '<input type="text" id="filter-search" class="filter-input" placeholder="Rechercher MSN, variante...">' +
+        '<select id="filter-priorite" class="filter-select">' +
+          '<option value="">Toutes priorités</option>' +
+          '<option value="haute">Haute</option>' +
+          '<option value="moyenne">Moyenne</option>' +
+          '<option value="basse">Basse</option>' +
+        '</select>' +
+        '<select id="filter-statut" class="filter-select">' +
+          '<option value="">Tous statuts</option>' +
+          '<option value="en_cours">En cours</option>' +
+          '<option value="planifié">Planifié</option>' +
+          '<option value="terminé">Terminé</option>' +
+        '</select>' +
+      '</div>' +
+      '<div id="produits-content">' + UI.spinner() + '</div>';
+
+    if (App.hasPermission('editer_produits')) {
+      document.getElementById('btn-add-produit').addEventListener('click', function() { openProduitModal(null); });
+    }
+    document.getElementById('filter-search').addEventListener('input', function() { _filter = this.value.toLowerCase(); renderAll(); });
+    document.getElementById('filter-priorite').addEventListener('change', function() { _filterPriorite = this.value; renderAll(); });
+    document.getElementById('filter-statut').addEventListener('change', function() { _filterStatut = this.value; renderAll(); });
+    loadData();
+  }
+
+  var _filterStatut = '';
+
+  function loadData() {
+    var pending = 4;
+    function done() { pending--; if (pending === 0) renderAll(); }
+
+    App.cachedRun('getProduits',  function(d) { _produits  = d; done(); }, onErr);
+    App.cachedRun('getSuivi',     function(d) { _suivi     = d; done(); }, onErr);
+    App.cachedRun('getAteliers',  function(d) { _ateliers  = d; done(); }, onErr);
+    App.cachedRun('getIncidents', function(d) { _incidents = d; done(); }, onErr);
+  }
+
+  function onErr(e) { App.toast(e.message, 'error'); }
+
+  function renderAll() {
+    var today = new Date(); today.setHours(0,0,0,0);
+    var config = App.getState().config;
+    var labelSerie = config.label_numero_serie || 'MSN';
+
+    // Enrichit chaque produit avec son statut global
+    var liste = _produits.map(function(p) {
+      var sp = _suivi.filter(function(s) { return parseInt(s.produit_id) === parseInt(p.id); });
+      var enCours  = sp.filter(function(s) { return s.statut === 'en_cours'; });
+      var termines = sp.filter(function(s) { return s.statut === 'terminé'; });
+      var statut   = enCours.length > 0 ? 'en_cours' : (termines.length >= _ateliers.length && _ateliers.length > 0 ? 'terminé' : 'planifié');
+      // Retard : est-ce qu'une opération en cours dépasse son temps prévu ?
+      var retard = false;
+      enCours.forEach(function(s) {
+        var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(s.atelier_id); });
+        if (!a || !s.date_debut) return;
+        var finPrev = App.addJoursOuvres(new Date(s.date_debut), parseFloat(a.temps_previsionnel_jours));
+        if (today > finPrev) retard = true;
+      });
+      return Object.assign({}, p, { _sp: sp, _enCours: enCours, _termines: termines, _statut: statut, _retard: retard });
+    });
+
+    // Filtre
+    var filtered = liste.filter(function(p) {
+      var matchSearch = !_filter || p.numero_serie.toLowerCase().indexOf(_filter) !== -1 || (p.variante || '').toLowerCase().indexOf(_filter) !== -1;
+      var matchPrio   = !_filterPriorite || p.priorite === _filterPriorite;
+      var matchStatut = !_filterStatut   || p._statut  === _filterStatut;
+      return matchSearch && matchPrio && matchStatut;
+    });
+
+    // Trie : retard en premier, puis priorité, puis date entrée
+    var prioOrder = { haute:0, moyenne:1, basse:2 };
+    filtered.sort(function(a, b) {
+      if (a._retard !== b._retard) return a._retard ? -1 : 1;
+      var pa = prioOrder[a.priorite] !== undefined ? prioOrder[a.priorite] : 1;
+      var pb = prioOrder[b.priorite] !== undefined ? prioOrder[b.priorite] : 1;
+      if (pa !== pb) return pa - pb;
+      return new Date(a.date_entree) - new Date(b.date_entree);
+    });
+
+    if (!filtered.length) {
+      document.getElementById('produits-content').innerHTML = UI.emptyState('Aucun produit trouvé.');
+      return;
+    }
+
+    var html = '<div style="display:grid;gap:12px;">';
+    filtered.forEach(function(p) { html += renderCard(p, labelSerie, today); });
+    html += '</div>';
+    document.getElementById('produits-content').innerHTML = html;
+  }
+
+  function renderCard(p, labelSerie, today) {
+    var isExpanded = !!_expanded[p.id];
+    var sp = p._sp;
+    var enCours  = p._enCours;
+    var termines = p._termines;
+    var total = _ateliers.length;
+    var pct = total > 0 ? Math.round((termines.length / total) * 100) : 0;
+
+    // Livraison
+    var livrHtml = '';
+    if (p.date_livraison_prevue) {
+      var dateLiv = new Date(p.date_livraison_prevue);
+      var joursRestants = Math.round((dateLiv - today) / 86400000);
+      var livrColor = joursRestants < 0 ? '#ef4444' : (joursRestants <= 7 ? '#f59e0b' : 'var(--text-muted)');
+      livrHtml = '<span style="font-size:11px;color:' + livrColor + ';">Livraison ' + App.formatDate(p.date_livraison_prevue) + (joursRestants < 0 ? ' (RETARD)' : joursRestants <= 7 ? ' (' + joursRestants + 'j)' : '') + '</span>';
+    }
+
+    var html = '<div class="card" style="' + (p._retard ? 'border-left:3px solid #ef4444;' : '') + '">' +
+      // En-tête cliquable pour dépliage
+      '<div style="cursor:pointer;" onclick="PageProduits._toggle(' + p.id + ')">' +
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;">' +
+          '<div>' +
+            '<div style="display:flex;align-items:center;gap:8px;">' +
+              '<span style="font-size:16px;font-weight:700;">' + escHtml(labelSerie + ' ' + p.numero_serie) + '</span>' +
+              App.badgePriorite(p.priorite || 'moyenne') +
+              (p._retard ? '<span style="font-size:11px;color:#ef4444;font-weight:600;">⚠ En retard</span>' : '') +
+            '</div>' +
+            '<div style="font-size:12px;color:var(--text-muted);margin-top:2px;">' +
+              (p.variante ? escHtml(p.variante) + ' · ' : '') + 'Entrée le ' + App.formatDate(p.date_entree) +
+              (livrHtml ? ' · ' + livrHtml : '') +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;">' +
+            App.badgeStatut(p._statut) +
+            (App.hasPermission('editer_produits')
+              ? '<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();PageProduits._edit(' + p.id + ')">✎</button>' +
+                '<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();PageProduits._delete(' + p.id + ')">✕</button>'
+              : '') +
+            '<span style="color:var(--text-muted);font-size:14px;">' + (isExpanded ? '▲' : '▼') + '</span>' +
+          '</div>' +
+        '</div>' +
+        // Barre de progression
+        '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);margin-bottom:4px;">' +
+          '<span>' + termines.length + '/' + total + ' ateliers</span>' +
+          '<span>' + pct + '%</span>' +
+        '</div>' +
+        UI.progressBar(pct, pct >= 100 ? 'progress-success' : (p._retard ? 'progress-danger' : 'progress-accent')) +
+      '</div>';
+
+    // ── Contenu déplié ────────────────────────────────────────
+    if (isExpanded) {
+      html += '<div style="margin-top:16px;">';
+
+      // Résumé retard global
+      var totalRetardJ = 0;
+      sp.forEach(function(s) {
+        if (!s.date_debut) return;
+        var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(s.atelier_id); });
+        var temps2 = a ? parseFloat(a.temps_previsionnel_jours) : 1;
+        var fp2 = App.addJoursOuvres(new Date(s.date_debut), temps2);
+        var fe2 = s.date_fin ? new Date(s.date_fin) : (s.statut === 'en_cours' ? today : null);
+        if (!fe2) return;
+        var diff2 = Math.round((fe2 - fp2) / 86400000);
+        if (diff2 > 0) totalRetardJ += diff2;
+      });
+
+      if (totalRetardJ > 0 || (p.date_livraison_prevue && new Date(p.date_livraison_prevue) < today && p._statut !== 'terminé')) {
+        var livRetard = p.date_livraison_prevue ? Math.round((today - new Date(p.date_livraison_prevue)) / 86400000) : 0;
+        html += '<div style="padding:10px 14px;background:rgba(239,68,68,0.07);border-radius:8px;border:1px solid rgba(239,68,68,0.2);margin-bottom:14px;display:flex;gap:20px;flex-wrap:wrap;">';
+        if (totalRetardJ > 0) html += '<div style="font-size:12px;"><span style="color:var(--text-muted);">Retard cumulé : </span><span style="color:#ef4444;font-weight:700;">+' + totalRetardJ + ' jour' + (totalRetardJ > 1 ? 's' : '') + '</span></div>';
+        if (livRetard > 0)    html += '<div style="font-size:12px;"><span style="color:var(--text-muted);">Livraison dépassée : </span><span style="color:#ef4444;font-weight:700;">+' + livRetard + ' jour' + (livRetard > 1 ? 's' : '') + '</span></div>';
+        if (p.date_livraison_prevue && new Date(p.date_livraison_prevue) > today && p._statut !== 'terminé') {
+          var restJ = Math.round((new Date(p.date_livraison_prevue) - today) / 86400000);
+          html += '<div style="font-size:12px;"><span style="color:var(--text-muted);">Délai restant : </span><span style="color:' + (restJ <= 7 ? '#f59e0b' : '#10b981') + ';font-weight:700;">' + restJ + 'j</span></div>';
+        }
+        html += '</div>';
+      } else if (p.date_livraison_prevue && p._statut !== 'terminé') {
+        var restJ2 = Math.round((new Date(p.date_livraison_prevue) - today) / 86400000);
+        html += '<div style="padding:8px 14px;background:rgba(16,185,129,0.07);border-radius:8px;border:1px solid rgba(16,185,129,0.2);margin-bottom:14px;font-size:12px;">' +
+          '<span style="color:var(--text-muted);">Livraison dans </span><span style="color:#10b981;font-weight:700;">' + restJ2 + 'j</span>' +
+          ' <span style="color:var(--text-muted);">· Aucun retard cumulé ✓</span></div>';
+      }
+
+      // Opérations en cours
+      if (enCours.length > 0) {
+        html += '<div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-muted);letter-spacing:0.06em;margin-bottom:8px;">En cours</div>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">';
+        enCours.forEach(function(s) {
+          var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(s.atelier_id); });
+          var nom = a ? a.nom : '#' + s.atelier_id;
+          var couleur = a ? a.couleur : '#3B82F6';
+          var tempsPrev = a ? parseFloat(a.temps_previsionnel_jours) : 0;
+          var joursEcoules = s.date_debut ? Math.floor((today - new Date(s.date_debut)) / 86400000) : 0;
+          var estRetard = joursEcoules > tempsPrev;
+          var pctBar = tempsPrev > 0 ? Math.min(100, Math.round((joursEcoules / tempsPrev) * 100)) : 0;
+
+          html += '<div style="flex:1;min-width:200px;background:' + couleur + '18;border:1px solid ' + couleur + '44;border-radius:10px;padding:12px;">' +
+            '<div style="display:flex;justify-content:space-between;margin-bottom:4px;">' +
+              '<span style="font-weight:600;color:' + couleur + ';font-size:13px;">' + escHtml(nom) + '</span>' +
+              (estRetard ? '<span style="font-size:11px;color:#ef4444;">+' + (joursEcoules - tempsPrev) + 'j</span>' : '') +
+            '</div>' +
+            '<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">Depuis le ' + App.formatDate(s.date_debut) + ' · ' + joursEcoules + 'j / ' + tempsPrev + 'j prév.</div>' +
+            '<div style="height:4px;background:var(--border);border-radius:2px;margin-bottom:8px;overflow:hidden;">' +
+              '<div style="height:100%;width:' + pctBar + '%;background:' + (estRetard ? '#ef4444' : couleur) + ';transition:width 0.4s;"></div>' +
+            '</div>' +
+            (s.notes ? '<div style="font-size:11px;color:var(--text-secondary);margin-bottom:8px;font-style:italic;">' + escHtml(s.notes) + '</div>' : '') +
+            (App.hasPermission('valider_passages')
+              ? '<button class="btn btn-success btn-sm" style="width:100%;font-size:11px;" onclick="PageProduits._validerManuel(' + s.id + ',\'' + escHtml(p.numero_serie) + '\',\'' + escHtml(nom) + '\')">✓ Valider le passage</button>'
+              : '') +
+          '</div>';
+        });
+        html += '</div>';
+      }
+
+      // Timeline complète
+      html += '<div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-muted);letter-spacing:0.06em;margin-bottom:8px;">Timeline</div>';
+      html += renderTimeline(sp, p, today);
+
+      // Boutons d'action
+      if (App.hasPermission('valider_passages')) {
+        html += '<div style="margin-top:12px;display:flex;gap:8px;">' +
+          '<button class="btn btn-secondary btn-sm" onclick="PageProduits._ajouterEtape(' + p.id + ')">+ Ajouter une étape</button>' +
+          '</div>';
+      }
+
+      html += '</div>';
+    }
+
+    html += '</div>';
+    return html;
+  }
+
+  function renderTimeline(sp, produit) {
+    if (!sp.length) return '<div style="font-size:12px;color:var(--text-muted);">Aucune opération enregistrée.</div>';
+
+    var today = new Date(); today.setHours(0,0,0,0);
+
+    var sorted = sp.slice().sort(function(a, b) {
+      var da = a.date_debut ? new Date(a.date_debut) : new Date(0);
+      var db = b.date_debut ? new Date(b.date_debut) : new Date(0);
+      return da - db || parseInt(a.id) - parseInt(b.id);
+    });
+
+    var html = '<div class="timeline">';
+    sorted.forEach(function(s) {
+      var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(s.atelier_id); });
+      var nom = a ? a.nom : '#' + s.atelier_id;
+      var couleur = a ? a.couleur : '#3B82F6';
+      var planning = App.parsePlanning(a ? a.jours_travail : null);
+      var temps = a ? parseFloat(a.temps_previsionnel_jours) || 1 : 1;
+
+      // Calcul retard/avance
+      var diffJ = 0;
+      var finPrev = null;
+      if (s.date_debut) {
+        finPrev = App.addJoursOuvres(new Date(s.date_debut), temps, planning);
+        var finEff = s.date_fin ? new Date(s.date_fin) : (s.statut === 'en_cours' ? today : null);
+        if (finEff) diffJ = Math.round((finEff - finPrev) / 86400000);
+      }
+
+      // Incidents liés à ce produit + cet atelier
+      var incLies = _incidents.filter(function(i) {
+        return parseInt(i.produit_id) === parseInt(produit.id) && parseInt(i.atelier_id) === parseInt(s.atelier_id);
+      });
+      var hasCritical = incLies.some(function(i) { return i.priorite === 'critique' && i.statut === 'en_cours'; });
+
+      // Couleur du dot selon retard + incidents
+      var dotColor;
+      if (s.statut === 'planifié') {
+        dotColor = '#64748b';
+      } else if (hasCritical || (diffJ > 5 && s.statut !== 'planifié')) {
+        dotColor = '#ef4444';
+      } else if (diffJ > 0 || incLies.some(function(i) { return i.statut === 'en_cours'; })) {
+        dotColor = '#f97316';
+      } else if (s.statut === 'terminé') {
+        dotColor = '#10b981';
+      } else {
+        dotColor = couleur;
+      }
+
+      // Badge retard/avance
+      var diffBadge = '';
+      if (s.statut !== 'planifié' && diffJ !== 0 && s.date_debut) {
+        var diffColor = diffJ > 0 ? '#ef4444' : '#10b981';
+        var diffSign  = diffJ > 0 ? '+' : '';
+        diffBadge = '<span style="font-size:11px;font-weight:700;color:' + diffColor + ';margin-left:6px;">' + diffSign + diffJ + 'j</span>';
+      }
+
+      html += '<div class="timeline-item">' +
+        '<div class="timeline-dot" style="background:' + dotColor + ';"></div>' +
+        '<div class="timeline-content">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">' +
+            '<span style="font-weight:600;font-size:13px;color:' + (diffJ > 2 ? '#ef4444' : diffJ > 0 ? '#f97316' : 'var(--text-primary)') + ';">' + escHtml(nom) + '</span>' +
+            '<div style="display:flex;align-items:center;gap:6px;">' + diffBadge + App.badgeStatut(s.statut) + '</div>' +
+          '</div>' +
+          '<div style="font-size:11px;color:var(--text-muted);">' +
+            App.formatDate(s.date_debut) + (s.date_fin ? ' → ' + App.formatDate(s.date_fin) : (s.statut === 'en_cours' ? ' → en cours' : '')) +
+            (finPrev && s.statut !== 'planifié' ? ' · prévu jusqu\'au ' + App.formatDate(finPrev.toISOString().split('T')[0]) : '') +
+            (s.valide_par ? ' · par ' + escHtml(s.valide_par.split('@')[0]) : '') +
+          '</div>' +
+          (s.notes ? '<div style="font-size:11px;color:var(--text-secondary);margin-top:3px;font-style:italic;">' + escHtml(s.notes) + '</div>' : '');
+
+      // Incidents liés à cet atelier
+      if (incLies.length) {
+        var pCols = { critique:'#ef4444', haute:'#f59e0b', moyenne:'#0ea5e9', basse:'#64748b' };
+        html += '<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">';
+        incLies.forEach(function(inc) {
+          var ic = pCols[inc.priorite] || '#f59e0b';
+          var resolved = inc.statut === 'résolu';
+          html += '<div style="display:flex;gap:6px;align-items:flex-start;padding:5px 8px;' +
+            'background:' + ic + (resolved ? '0a' : '12') + ';border-radius:6px;' +
+            'border-left:2px solid ' + ic + (resolved ? '55' : '') + ';' +
+            'opacity:' + (resolved ? '0.6' : '1') + ';">' +
+            '<span style="font-size:11px;font-weight:700;color:' + ic + ';flex-shrink:0;">' + (resolved ? '✓' : '⚠') + '</span>' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:11px;color:var(--text-primary);">' + escHtml(inc.description) + '</div>' +
+              '<div style="font-size:10px;color:var(--text-muted);margin-top:1px;">' +
+                App.formatDate(inc.date) +
+                (parseFloat(inc.impact_jours) > 0 ? ' · ' + inc.impact_jours + 'j d\'impact' : '') +
+                ' · <span style="text-transform:uppercase;font-size:10px;">' + escHtml(inc.priorite) + '</span>' +
+                ' · ' + (resolved ? '<span style="color:#10b981;">Résolu</span>' : '<span style="color:#f59e0b;">En cours</span>') +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        });
+        html += '</div>';
+      }
+
+      html += '</div></div>';
+    });
+    html += '</div>';
+    return html;
+  }
+
+  // ── Modal produit ─────────────────────────────────────────
+
+  function openProduitModal(produit) {
+    var config = App.getState().config;
+    var labelSerie = config.label_numero_serie || 'N° série';
+    var isEdit = !!produit;
+    var today = new Date().toISOString().split('T')[0];
+
+    var body =
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">' + labelSerie + ' *</label>' +
+        '<input type="text" id="p-serie" class="form-input" value="' + (produit ? escHtml(produit.numero_serie) : '') + '" placeholder="ex: 0401"></div>' +
+        '<div class="form-group"><label class="form-label">Variante</label>' +
+        '<input type="text" id="p-variante" class="form-input" value="' + (produit ? escHtml(produit.variante || '') : '') + '" placeholder="Standard, Long-range..."></div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">Date d\'entrée</label>' +
+        '<input type="date" id="p-date" class="form-input" value="' + (produit ? (produit.date_entree || today) : today) + '"></div>' +
+        '<div class="form-group"><label class="form-label">Date de livraison prévue</label>' +
+        '<input type="date" id="p-livraison" class="form-input" value="' + (produit ? (produit.date_livraison_prevue || '') : '') + '"></div>' +
+      '</div>' +
+      '';
+
+    if (!isEdit && _ateliers.length > 0) {
+      body += '<div class="form-group"><label class="form-label">Démarrer dans l\'atelier</label>' +
+        UI.buildSelect('p-atelier-debut',
+          [{value:'', label:'Aucun (créer sans démarrer)'}].concat(
+            _ateliers.map(function(a) { return {value: a.id, label: a.nom}; })
+          ), '', null) +
+        '</div>';
+    }
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-save-produit">Enregistrer</button>';
+
+    App.openModal(isEdit ? 'Modifier le MSN' : 'Nouveau MSN', body, footer);
+    setTimeout(function() {
+      document.getElementById('btn-save-produit').addEventListener('click', function() { saveProduit(produit ? produit.id : null); });
+    }, 50);
+  }
+
+  function saveProduit(id) {
+    var serie = document.getElementById('p-serie').value.trim();
+    if (!serie) { App.toast('Le numéro de série est requis.', 'error'); return; }
+
+    var obj = {
+      numero_serie: serie,
+      variante: document.getElementById('p-variante').value.trim(),
+      date_entree: document.getElementById('p-date').value,
+      date_livraison_prevue: document.getElementById('p-livraison') ? document.getElementById('p-livraison').value : '',
+      priorite: 'moyenne'
+    };
+    if (id) obj.id = id;
+
+    var atelierDebutEl = document.getElementById('p-atelier-debut');
+    var atelierDebut = atelierDebutEl ? atelierDebutEl.value : '';
+    var btn = document.getElementById('btn-save-produit');
+    UI.btnLoading(btn);
+
+    var fn = id ? 'updateProduit' : 'addProduit';
+    google.script.run
+      .withSuccessHandler(function(r) {
+        if (!id && atelierDebut && r.id) {
+          google.script.run
+            .withSuccessHandler(function(sr) {
+              App.closeModal(); App.toast('MSN créé et démarré.', 'success');
+              App.invalidateCache(['getProduits', 'getSuivi']);
+              _produits.push(Object.assign({}, obj, { id: r.id }));
+              _suivi.push({ id: sr.id || 0, produit_id: r.id, atelier_id: parseInt(atelierDebut), date_debut: obj.date_entree, statut: 'en_cours', valide_par: '', notes: '' });
+              renderAll();
+            })
+            .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+            .addSuivi({ produit_id: r.id, atelier_id: parseInt(atelierDebut), date_debut: obj.date_entree, statut: 'en_cours' });
+        } else if (!id) {
+          App.closeModal(); App.toast('MSN créé.', 'success');
+          App.invalidateCache(['getProduits']);
+          _produits.push(Object.assign({}, obj, { id: r.id }));
+          renderAll();
+        } else {
+          App.closeModal(); App.toast('MSN enregistré.', 'success');
+          App.invalidateCache(['getProduits']);
+          for (var i = 0; i < _produits.length; i++) {
+            if (parseInt(_produits[i].id) === parseInt(id)) { _produits[i] = Object.assign({}, _produits[i], obj); break; }
+          }
+          renderAll();
+        }
+      })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      [fn](obj);
+  }
+
+  // ── Modal validation manuelle ──────────────────────────────
+
+  function openValidationModal(suiviId, nomProduit, nomAtelier) {
+    var today = new Date().toISOString().split('T')[0];
+    var body =
+      '<div style="margin-bottom:16px;padding:12px;background:var(--bg-base);border-radius:8px;">' +
+        '<div style="font-weight:600;">' + escHtml(nomProduit) + '</div>' +
+        '<div style="font-size:13px;color:var(--text-muted);">Atelier : ' + escHtml(nomAtelier) + '</div>' +
+      '</div>' +
+      '<div class="form-group"><label class="form-label">Date de fin / validation</label>' +
+        '<input type="date" id="val-date" class="form-input" value="' + today + '"></div>' +
+      '<div class="form-group"><label class="form-label">Notes (optionnel)</label>' +
+        '<textarea id="val-notes" class="form-textarea" placeholder="Observations, raisons de retard..."></textarea></div>' +
+      '<div class="form-group">' +
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">' +
+          '<input type="checkbox" id="val-ouvrir" checked style="width:16px;height:16px;"> ' +
+          'Ouvrir automatiquement les ateliers suivants' +
+        '</label>' +
+      '</div>';
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-success" id="btn-val-confirm">✓ Valider le passage</button>';
+
+    App.openModal('Valider le passage — ' + nomProduit, body, footer);
+    setTimeout(function() {
+      document.getElementById('btn-val-confirm').addEventListener('click', function() {
+        var btn = this;
+        UI.btnLoading(btn);
+        google.script.run
+          .withSuccessHandler(function(r) {
+            App.closeModal(); App.toast(r.message, 'success');
+            App.invalidateCache(['getSuivi']);
+            // validerPassageManuel ouvre les ateliers suivants côté serveur → rechargement ciblé de _suivi uniquement
+            App.cachedRun('getSuivi', function(d) { _suivi = d; renderAll(); }, onErr);
+          })
+          .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+          .validerPassageManuel({
+            suivi_id: suiviId,
+            date_fin: document.getElementById('val-date').value,
+            notes: document.getElementById('val-notes').value.trim(),
+            ouvrir_suivants: document.getElementById('val-ouvrir').checked
+          });
+      });
+    }, 50);
+  }
+
+  // ── Modal ajout étape manuelle ─────────────────────────────
+
+  function openAjouterEtapeModal(produitId) {
+    var atelierOpts = _ateliers.map(function(a) { return { value: a.id, label: a.nom }; });
+    var today = new Date().toISOString().split('T')[0];
+
+    var body =
+      '<div class="form-group"><label class="form-label">Atelier *</label>' +
+        UI.buildSelect('eta-atelier', atelierOpts, '', 'Sélectionner...') + '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">Date de début</label>' +
+          '<input type="date" id="eta-debut" class="form-input" value="' + today + '"></div>' +
+        '<div class="form-group"><label class="form-label">Date de fin (si terminé)</label>' +
+          '<input type="date" id="eta-fin" class="form-input"></div>' +
+      '</div>' +
+      '<div class="form-group"><label class="form-label">Statut</label>' +
+        UI.buildSelect('eta-statut', [
+          {value:'en_cours', label:'En cours'},
+          {value:'planifié', label:'Planifié'},
+          {value:'terminé',  label:'Terminé'}
+        ], 'en_cours', null) + '</div>' +
+      '<div class="form-group"><label class="form-label">Notes</label>' +
+        '<textarea id="eta-notes" class="form-textarea" placeholder="Informations supplémentaires..."></textarea></div>';
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-eta-save">Ajouter</button>';
+
+    App.openModal('Ajouter une étape', body, footer);
+    setTimeout(function() {
+      document.getElementById('btn-eta-save').addEventListener('click', function() {
+        var atelierId = document.getElementById('eta-atelier').value;
+        if (!atelierId) { App.toast('Sélectionnez un atelier.', 'error'); return; }
+        var btn = this;
+        UI.btnLoading(btn);
+        var etaData = {
+          produit_id: parseInt(produitId),
+          atelier_id: parseInt(atelierId),
+          date_debut: document.getElementById('eta-debut').value,
+          date_fin: document.getElementById('eta-fin').value || '',
+          statut: document.getElementById('eta-statut').value,
+          notes: document.getElementById('eta-notes').value.trim()
+        };
+        google.script.run
+          .withSuccessHandler(function(sr) {
+            App.closeModal(); App.toast('Étape ajoutée.', 'success');
+            App.invalidateCache(['getSuivi']);
+            _suivi.push(Object.assign({}, etaData, { id: sr.id || 0, valide_par: '' }));
+            renderAll();
+          })
+          .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+          .addSuiviManuel(etaData);
+      });
+    }, 50);
+  }
+
+  function escHtml(str) {
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  return {
+    init: init,
+    _toggle: function(id) {
+      _expanded[id] = !_expanded[id];
+      renderAll();
+    },
+    _edit: function(id) {
+      openProduitModal(_produits.find(function(p) { return parseInt(p.id) === id; }));
+    },
+    _delete: function(id) {
+      UI.confirm('Supprimer ce MSN et tout son historique ?', function() {
+        google.script.run
+          .withSuccessHandler(function() {
+            App.toast('MSN supprimé.', 'success');
+            App.invalidateCache(['getProduits', 'getSuivi']);
+            _produits = _produits.filter(function(p) { return parseInt(p.id) !== id; });
+            _suivi    = _suivi.filter(function(s) { return parseInt(s.produit_id) !== id; });
+            renderAll();
+          })
+          .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+          .deleteProduit(id);
+      });
+    },
+    _validerManuel: function(suiviId, nomProduit, nomAtelier) {
+      openValidationModal(suiviId, nomProduit, nomAtelier);
+    },
+    _ajouterEtape: function(produitId) {
+      openAjouterEtapeModal(produitId);
+    }
+  };
+})();
+</script>

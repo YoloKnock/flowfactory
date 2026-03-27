@@ -1,0 +1,542 @@
+<script>
+// ============================================================
+// page-capacite.html — Capacité & Congés
+// ============================================================
+
+var PageCapacite = (function () {
+  'use strict';
+
+  var _capData        = [];
+  var _fermeturesData = [];
+  var _congesData     = [];
+  var _effectifsData  = [];
+
+  // ── Utilitaires ──────────────────────────────────────────
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  function formatMois(yyyyMM) {
+    if (!yyyyMM) return '—';
+    var p = String(yyyyMM).split('-');
+    return new Date(parseInt(p[0]), parseInt(p[1]) - 1, 1)
+      .toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' });
+  }
+
+  function fmtDate(v) {
+    if (!v) return '—';
+    var d = v instanceof Date ? v : new Date(v);
+    if (isNaN(d.getTime())) return String(v);
+    return ('0'+d.getDate()).slice(-2)+'/'+('0'+(d.getMonth()+1)).slice(-2)+'/'+d.getFullYear();
+  }
+
+  function fmtDateInput(v) {
+    if (!v) return '';
+    var d = v instanceof Date ? v : new Date(v);
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);
+  }
+
+  function stationLabel(stId) {
+    var s = (App.state.stations || []).find(function(x){ return String(x.id) === String(stId); });
+    return s ? esc(s.id) : esc(stId);
+  }
+
+  function ecLabel(ecId) {
+    var e = (App.state.ecs || []).find(function(x){ return String(x.id) === String(ecId); });
+    return e ? esc(e.nom) : esc(ecId);
+  }
+
+  function personnesLabel(idsStr) {
+    if (!idsStr) return '';
+    var ids = String(idsStr).split(',').map(function(s){ return s.trim(); }).filter(Boolean);
+    if (!ids.length) return '';
+    return ids.map(function(id) {
+      var e = _effectifsData.find(function(p){ return String(p.id) === id; });
+      return e ? esc((e.prenom||'') + ' ' + (e.nom||'')) : esc(id);
+    }).join(', ');
+  }
+
+  function surplusStyle(v) {
+    if (v >= 1)  return 'color:var(--success);font-weight:600;';
+    if (v > 0)   return 'color:#86efac;font-weight:600;';
+    if (v === 0) return 'color:var(--warning);font-weight:600;';
+    return 'color:var(--danger);font-weight:600;';
+  }
+
+  function surplusSign(v) { return v > 0 ? '+' + v : String(v); }
+
+  // ── Render principal ─────────────────────────────────────
+  function render(container) {
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Capacité &amp; Congés</div>' +
+          '<div class="page-subtitle">Suivi ETP, fermetures de bâtis et congés planifiés</div>' +
+        '</div>' +
+      '</div>' +
+      '<div id="cap-content">' +
+        '<div style="display:flex;justify-content:center;padding:60px;">' +
+          '<div class="spinner"></div>' +
+        '</div>' +
+      '</div>';
+    loadData(container);
+  }
+
+  function loadData(container) {
+    var pending = 4;
+    var err = null;
+    function done() {
+      pending--;
+      if (pending > 0) return;
+      if (err) {
+        App.toast(err, 'error');
+        document.getElementById('cap-content').innerHTML =
+          '<div class="card">' + UI.emptyState('Erreur lors du chargement.') + '</div>';
+        return;
+      }
+      renderAll();
+    }
+
+    App.call('getCapaciteEtp',     App.activeUap || null, function(d){ _capData        = Array.isArray(d)?d:[]; done(); }, function(e){ err = e&&e.message?e.message:String(e); done(); });
+    App.call('getFermeturesBatis', null,                  function(d){ _fermeturesData = Array.isArray(d)?d:[]; done(); }, function(){ _fermeturesData=[]; done(); });
+    App.call('getConges',          null,                  function(d){ _congesData     = Array.isArray(d)?d:[]; done(); }, function(){ _congesData=[]; done(); });
+    App.call('getEffectifs',       null,                  function(d){ _effectifsData  = Array.isArray(d)?d:[]; done(); }, function(){ _effectifsData=[]; done(); });
+  }
+
+  // ── Rendu complet ────────────────────────────────────────
+  function renderAll() {
+    var el = document.getElementById('cap-content');
+    if (!el) return;
+    el.innerHTML = renderCapaciteSection() + renderFermeturesSection() + renderCongesSection();
+    _bindEvents();
+  }
+
+  // ── Section 1 : Tableau capacité ─────────────────────────
+  function renderCapaciteSection() {
+    var moisSet = {}, ecSet = {};
+    _capData.forEach(function(r) { moisSet[r.mois] = true; ecSet[r.ec_id] = r.ec_nom; });
+    var moisList = Object.keys(moisSet).sort();
+    var ecList   = Object.keys(ecSet).sort(function(a,b){ return (ecSet[a]||a) < (ecSet[b]||b) ? -1 : 1; });
+
+    if (!moisList.length || !ecList.length) {
+      return '<div class="card" style="margin-bottom:20px;"><div class="card-header"><div class="card-title">Capacité mensuelle</div></div>' +
+        '<div class="card-body">' + UI.emptyState('Aucune donnée de planning disponible.') + '</div></div>';
+    }
+
+    var idx = {};
+    _capData.forEach(function(r) { idx[r.mois+'_'+r.ec_id] = r; });
+
+    var today = new Date();
+    var curMois = today.getFullYear()+'-'+(today.getMonth()+1<10?'0':'')+(today.getMonth()+1);
+    var startI = Math.max(0, moisList.indexOf(curMois) - 1);
+    var visibleMois = moisList.slice(startI, startI + 12);
+    if (!visibleMois.length) visibleMois = moisList.slice(0, 12);
+
+    var headerCells = '<th style="min-width:90px;text-align:left;padding:6px 10px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;position:sticky;left:0;background:var(--surface-2);z-index:1;">EC</th>';
+    visibleMois.forEach(function(m) {
+      var isNow = m === curMois;
+      headerCells += '<th style="min-width:90px;text-align:center;padding:6px 8px;font-size:11px;color:'+(isNow?'var(--accent)':'var(--muted)')+';text-transform:uppercase;letter-spacing:.4px;">' + esc(formatMois(m)) + '</th>';
+    });
+
+    var rows = '';
+    ecList.forEach(function(ecId) {
+      var cells = '<td style="padding:6px 10px;font-size:12px;font-weight:500;color:var(--text);position:sticky;left:0;background:var(--surface);z-index:1;white-space:nowrap;">'+esc(ecSet[ecId])+'</td>';
+      visibleMois.forEach(function(m) {
+        var r = idx[m+'_'+ecId];
+        if (!r) { cells += '<td style="padding:4px 8px;text-align:center;border-left:1px solid var(--border);">—</td>'; return; }
+        var batisRatio  = r.batis_actifs_ratio != null ? r.batis_actifs_ratio : 1;
+        var batisPct    = Math.round(batisRatio * 100);
+        var etpDispoEff = Math.round(r.etp_disponible * batisRatio * 100) / 100;
+        cells +=
+          '<td style="padding:4px 8px;text-align:center;border-left:1px solid var(--border);">' +
+            '<div style="display:flex;flex-direction:column;gap:1px;align-items:center;">' +
+              '<div style="font-size:11px;color:var(--muted);">Dispo&nbsp;<span style="color:var(--text);font-weight:500;">' + r.etp_disponible + '</span></div>' +
+              (batisPct < 100 ? '<div style="font-size:10px;color:var(--muted);">Bâtis&nbsp;<span style="color:#f59e0b;font-weight:600;">' + batisPct + '%&nbsp;→&nbsp;' + etpDispoEff + ' ETP</span></div>' : '') +
+              '<div style="font-size:11px;color:var(--muted);">Nec.&nbsp;<span style="color:var(--text);font-weight:500;">' + r.etp_necessaire + '</span></div>' +
+              (r.conges_fte > 0 ? '<div style="font-size:10px;color:var(--muted);">Cong.&nbsp;<span style="color:#fb923c;">' + r.conges_fte + '</span></div>' : '') +
+              '<div style="font-size:12px;'+surplusStyle(r.surplus)+'">'+surplusSign(r.surplus)+'</div>' +
+            '</div>' +
+          '</td>';
+      });
+      rows += '<tr style="border-bottom:1px solid var(--border);">' + cells + '</tr>';
+    });
+
+    return (
+      '<div class="card" style="margin-bottom:20px;">' +
+        '<div class="card-header"><div class="card-title">Capacité mensuelle</div></div>' +
+        '<div class="card-body" style="padding:0;">' +
+          '<div style="overflow-x:auto;">' +
+            '<table style="width:100%;border-collapse:collapse;">' +
+              '<thead><tr style="background:var(--surface-2);">' + headerCells + '</tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+          '<div style="padding:10px 16px;font-size:11px;color:var(--muted);">' +
+            'Dispo = ETP feuille &nbsp;·&nbsp; Bâtis = % bâtis actifs → ETP disponible effectif &nbsp;·&nbsp; Nec. = charge PPR / (jours×7h) &nbsp;·&nbsp; Cong. = congés (ETP) &nbsp;·&nbsp; ' +
+            '<span style="color:var(--success);font-weight:600;">+N surplus</span> &nbsp;' +
+            '<span style="color:var(--warning);font-weight:600;">0 limite</span> &nbsp;' +
+            '<span style="color:var(--danger);font-weight:600;">−N déficit</span>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ── Section 2 : Fermetures bâtis ─────────────────────────
+  function renderFermeturesSection() {
+    var canEdit = App.hasPermission('editer_etp');
+    var rows = '';
+    if (!_fermeturesData.length) {
+      rows = '<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--muted);">Aucune fermeture enregistrée</td></tr>';
+    } else {
+      _fermeturesData.forEach(function(f) {
+        rows +=
+          '<tr style="border-bottom:1px solid var(--border);">' +
+            '<td style="padding:8px 12px;font-size:12px;">' + stationLabel(f.station_id) + '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;">' + esc(fmtDate(f.date_debut)) + '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;">' + esc(fmtDate(f.date_fin)) + '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;text-align:center;">' + esc(f.nb_batis_actifs) + '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;color:var(--muted);">' + esc(f.notes || '') + '</td>' +
+            (canEdit
+              ? '<td style="padding:8px 12px;text-align:right;white-space:nowrap;">' +
+                  '<button class="btn btn-sm btn-ghost" data-ferm-edit="'+esc(f.id)+'">Éditer</button> ' +
+                  '<button class="btn btn-sm btn-ghost" style="color:var(--danger);" data-ferm-del="'+esc(f.id)+'">Suppr.</button>' +
+                '</td>'
+              : '<td></td>') +
+          '</tr>';
+      });
+    }
+    return (
+      '<div class="card" style="margin-bottom:20px;">' +
+        '<div class="card-header">' +
+          '<div class="card-title">Fermetures de bâtis</div>' +
+          (canEdit ? '<button class="btn btn-primary btn-sm" id="btn-add-ferm">+ Nouvelle fermeture</button>' : '') +
+        '</div>' +
+        '<div class="card-body" style="padding:0;">' +
+          '<table style="width:100%;border-collapse:collapse;">' +
+            '<thead><tr style="background:var(--surface-2);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;">' +
+              '<th style="padding:8px 12px;text-align:left;">Station</th>' +
+              '<th style="padding:8px 12px;text-align:left;">Début</th>' +
+              '<th style="padding:8px 12px;text-align:left;">Fin</th>' +
+              '<th style="padding:8px 12px;text-align:center;">Bâtis actifs</th>' +
+              '<th style="padding:8px 12px;text-align:left;">Notes</th>' +
+              '<th></th>' +
+            '</tr></thead>' +
+            '<tbody>' + rows + '</tbody>' +
+          '</table>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ── Section 3 : Congés ───────────────────────────────────
+  function renderCongesSection() {
+    var canEdit = App.hasPermission('editer_etp');
+    var rows = '';
+    if (!_congesData.length) {
+      rows = '<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--muted);">Aucun congé planifié</td></tr>';
+    } else {
+      var sorted = _congesData.slice().sort(function(a,b){
+        var da = a.date_debut instanceof Date ? a.date_debut : new Date(a.date_debut);
+        var db = b.date_debut instanceof Date ? b.date_debut : new Date(b.date_debut);
+        return da - db;
+      });
+      sorted.forEach(function(c) {
+        var typeColor = c.type==='CP' ? 'info' : c.type==='RTT' ? 'success' : 'muted';
+        var pNoms = personnesLabel(c.personnes_ids);
+        rows +=
+          '<tr style="border-bottom:1px solid var(--border);">' +
+            '<td style="padding:8px 12px;font-size:12px;font-weight:500;">' + ecLabel(c.ec_id) + '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;">' + UI.badge(c.type||'—', typeColor) + '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;">' + esc(fmtDate(c.date_debut)) + '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;">' + esc(fmtDate(c.date_fin)) + '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;">' +
+              (pNoms
+                ? '<span style="font-size:11px;">' + pNoms + '</span>'
+                : '<span style="color:var(--muted);">' + esc(c.nb_personnes||1) + ' pers.</span>') +
+            '</td>' +
+            '<td style="padding:8px 12px;font-size:12px;color:var(--muted);">' + esc(c.motif||'') + '</td>' +
+            (canEdit
+              ? '<td style="padding:8px 12px;text-align:right;white-space:nowrap;">' +
+                  '<button class="btn btn-sm btn-ghost" data-conge-edit="'+esc(c.id)+'">Éditer</button> ' +
+                  '<button class="btn btn-sm btn-ghost" style="color:var(--danger);" data-conge-del="'+esc(c.id)+'">Suppr.</button>' +
+                '</td>'
+              : '<td></td>') +
+          '</tr>';
+      });
+    }
+    return (
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<div class="card-title">Congés planifiés</div>' +
+          (canEdit ? '<button class="btn btn-primary btn-sm" id="btn-add-conge">+ Nouveau congé</button>' : '') +
+        '</div>' +
+        '<div class="card-body" style="padding:0;">' +
+          '<table style="width:100%;border-collapse:collapse;">' +
+            '<thead><tr style="background:var(--surface-2);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;">' +
+              '<th style="padding:8px 12px;text-align:left;">EC</th>' +
+              '<th style="padding:8px 12px;text-align:left;">Type</th>' +
+              '<th style="padding:8px 12px;text-align:left;">Début</th>' +
+              '<th style="padding:8px 12px;text-align:left;">Fin</th>' +
+              '<th style="padding:8px 12px;text-align:left;">Personnes</th>' +
+              '<th style="padding:8px 12px;text-align:left;">Motif</th>' +
+              '<th></th>' +
+            '</tr></thead>' +
+            '<tbody>' + rows + '</tbody>' +
+          '</table>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ── Événements ───────────────────────────────────────────
+  function _bindEvents() {
+    var btnAddFerm = document.getElementById('btn-add-ferm');
+    if (btnAddFerm) btnAddFerm.addEventListener('click', function() { openFermetureModal(null); });
+
+    var btnAddConge = document.getElementById('btn-add-conge');
+    if (btnAddConge) btnAddConge.addEventListener('click', function() { openCongeModal(null); });
+
+    var el = document.getElementById('cap-content');
+    if (!el) return;
+
+    el.querySelectorAll('[data-ferm-edit]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var item = _fermeturesData.find(function(f){ return String(f.id) === btn.getAttribute('data-ferm-edit'); });
+        openFermetureModal(item || null);
+      });
+    });
+
+    el.querySelectorAll('[data-ferm-del]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var id = btn.getAttribute('data-ferm-del');
+        App.confirm('Supprimer cette fermeture de bâtis ?', function(ok) {
+          if (!ok) return;
+          App.call('deleteFermetureBati', id, function() {
+            App.toast('Fermeture supprimée', 'success');
+            _fermeturesData = _fermeturesData.filter(function(f){ return String(f.id) !== id; });
+            renderAll();
+          });
+        });
+      });
+    });
+
+    el.querySelectorAll('[data-conge-edit]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var item = _congesData.find(function(c){ return String(c.id) === btn.getAttribute('data-conge-edit'); });
+        openCongeModal(item || null);
+      });
+    });
+
+    el.querySelectorAll('[data-conge-del]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var id = btn.getAttribute('data-conge-del');
+        App.confirm('Supprimer ce congé planifié ?', function(ok) {
+          if (!ok) return;
+          App.call('deleteConge', id, function() {
+            App.toast('Congé supprimé', 'success');
+            _congesData = _congesData.filter(function(c){ return String(c.id) !== id; });
+            _capData = [];
+            renderAll();
+          });
+        });
+      });
+    });
+  }
+
+  // ── Modal fermeture bâtis ────────────────────────────────
+  function openFermetureModal(item) {
+    var isNew = !item;
+    var stations = (App.state.stations || []).slice().sort(function(a,b){ return String(a.id)<String(b.id)?-1:1; });
+    var stOpts = '<option value="">— Choisir une station —</option>' +
+      stations.map(function(s) {
+        var nb = s.nb_batis ? ' (' + s.nb_batis + ' bâtis)' : '';
+        return '<option value="'+esc(s.id)+'"'+(item&&String(item.station_id)===String(s.id)?' selected':'')+'>'+esc(s.id+nb)+'</option>';
+      }).join('');
+
+    var body =
+      '<div class="form-group">' +
+        '<label>Station</label>' +
+        '<select id="ferm-station" class="form-control">' + stOpts + '</select>' +
+      '</div>' +
+      '<div style="display:flex;gap:10px;">' +
+        '<div class="form-group" style="flex:1;"><label>Date début</label>' +
+          '<input type="date" id="ferm-debut" class="form-control" value="'+esc(fmtDateInput(item&&item.date_debut))+'"></div>' +
+        '<div class="form-group" style="flex:1;"><label>Date fin</label>' +
+          '<input type="date" id="ferm-fin" class="form-control" value="'+esc(fmtDateInput(item&&item.date_fin))+'"></div>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label>Nombre de bâtis actifs pendant la période</label>' +
+        '<input type="number" id="ferm-nbatis" class="form-control" min="0" value="'+esc(item?item.nb_batis_actifs:'')+'"></div>' +
+      '<div class="form-group">' +
+        '<label>Notes</label>' +
+        '<input type="text" id="ferm-notes" class="form-control" value="'+esc(item?item.notes:'')+'"></div>';
+
+    var footer =
+      '<button class="btn btn-ghost" id="ferm-modal-cancel">Annuler</button>' +
+      '<button class="btn btn-primary" id="ferm-modal-save">' + (isNew ? 'Créer' : 'Enregistrer') + '</button>';
+
+    UI.showModal(isNew ? 'Nouvelle fermeture de bâtis' : 'Modifier la fermeture', body, footer);
+
+    document.getElementById('ferm-modal-cancel').addEventListener('click', function() { UI.hideModal(); });
+    document.getElementById('ferm-modal-save').addEventListener('click', function() {
+      var stId   = document.getElementById('ferm-station').value;
+      var debut  = document.getElementById('ferm-debut').value;
+      var fin    = document.getElementById('ferm-fin').value;
+      var nbatis = document.getElementById('ferm-nbatis').value;
+      if (!stId || !debut || !fin || nbatis === '') {
+        App.toast('Tous les champs sont obligatoires.', 'warning'); return;
+      }
+      if (debut > fin) { App.toast('La date début doit être avant la date fin.', 'warning'); return; }
+      var data = {
+        id: item ? item.id : undefined,
+        station_id: stId, date_debut: debut, date_fin: fin,
+        nb_batis_actifs: parseInt(nbatis, 10),
+        notes: document.getElementById('ferm-notes').value
+      };
+      UI.hideModal();
+      App.call('saveFermetureBati', data, function() {
+        App.toast('Fermeture enregistrée', 'success');
+        App.call('getFermeturesBatis', null, function(d) { _fermeturesData = Array.isArray(d)?d:[]; renderAll(); });
+      });
+    });
+  }
+
+  // ── Modal congé ──────────────────────────────────────────
+  function openCongeModal(item) {
+    var isNew = !item;
+    var ecs = (App.state.ecs || []).slice().sort(function(a,b){ return (a.nom||'')<(b.nom||'')?-1:1; });
+    var ecOpts = '<option value="">— Choisir un EC —</option>' +
+      ecs.map(function(e) {
+        return '<option value="'+esc(e.id)+'"'+(item&&String(item.ec_id)===String(e.id)?' selected':'')+'>'+esc(e.nom)+'</option>';
+      }).join('');
+
+    var TYPES = ['CP','RTT','Maladie','Formation','Autre'];
+    var typeOpts = TYPES.map(function(t) {
+      return '<option value="'+t+'"'+(item&&item.type===t?' selected':'')+'>'+t+'</option>';
+    }).join('');
+
+    var selectedIds = item && item.personnes_ids
+      ? String(item.personnes_ids).split(',').map(function(s){return s.trim();}).filter(Boolean)
+      : [];
+
+    var body =
+      '<div style="display:flex;gap:10px;">' +
+        '<div class="form-group" style="flex:1;"><label>EC</label>' +
+          '<select id="conge-ec" class="form-control">' + ecOpts + '</select></div>' +
+        '<div class="form-group" style="flex:1;"><label>Type</label>' +
+          '<select id="conge-type" class="form-control">' + typeOpts + '</select></div>' +
+      '</div>' +
+      '<div style="display:flex;gap:10px;">' +
+        '<div class="form-group" style="flex:1;"><label>Date début</label>' +
+          '<input type="date" id="conge-debut" class="form-control" value="'+esc(fmtDateInput(item&&item.date_debut))+'"></div>' +
+        '<div class="form-group" style="flex:1;"><label>Date fin</label>' +
+          '<input type="date" id="conge-fin" class="form-control" value="'+esc(fmtDateInput(item&&item.date_fin))+'"></div>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label>Personnes concernées <span style="color:var(--muted);font-weight:normal;">(sélectionnez dans la liste — filtré par EC)</span></label>' +
+        '<div id="conge-people-wrap" style="background:var(--surface-2);border:1px solid var(--border);border-radius:8px;max-height:160px;overflow-y:auto;padding:8px 10px;">' +
+          _buildPeopleList(item && item.ec_id, selectedIds) +
+        '</div>' +
+        '<div style="margin-top:6px;font-size:11px;color:var(--muted);" id="conge-nb-label">' + _buildNbLabel(selectedIds) + '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label>Motif</label>' +
+        '<input type="text" id="conge-motif" class="form-control" value="'+esc(item?item.motif:'')+'"></div>';
+
+    var footer =
+      '<button class="btn btn-ghost" id="conge-modal-cancel">Annuler</button>' +
+      '<button class="btn btn-primary" id="conge-modal-save">' + (isNew ? 'Créer' : 'Enregistrer') + '</button>';
+
+    UI.showModal(isNew ? 'Nouveau congé planifié' : 'Modifier le congé', body, footer, 'lg');
+
+    // Mise à jour de la liste personnes quand l'EC change
+    var ecSel = document.getElementById('conge-ec');
+    if (ecSel) {
+      ecSel.addEventListener('change', function() {
+        var wrap = document.getElementById('conge-people-wrap');
+        if (wrap) wrap.innerHTML = _buildPeopleList(ecSel.value, []);
+        _updateNbLabel();
+        // Attach checkbox listeners
+        _bindPeopleCheckboxes();
+      });
+    }
+    _bindPeopleCheckboxes();
+
+    document.getElementById('conge-modal-cancel').addEventListener('click', function() { UI.hideModal(); });
+    document.getElementById('conge-modal-save').addEventListener('click', function() {
+      var ecId  = document.getElementById('conge-ec').value;
+      var debut = document.getElementById('conge-debut').value;
+      var fin   = document.getElementById('conge-fin').value;
+      if (!ecId || !debut || !fin) {
+        App.toast('EC, dates début et fin sont obligatoires.', 'warning'); return;
+      }
+      if (debut > fin) { App.toast('La date début doit être avant la date fin.', 'warning'); return; }
+
+      var checked = document.querySelectorAll('#conge-people-wrap input[type=checkbox]:checked');
+      var idsArr = [];
+      checked.forEach(function(cb) { idsArr.push(cb.value); });
+      var nbPersonnes = idsArr.length || 1;
+      var personnesIds = idsArr.join(',');
+
+      var data = {
+        id: item ? item.id : undefined,
+        ec_id: ecId, date_debut: debut, date_fin: fin,
+        nb_personnes: nbPersonnes,
+        personnes_ids: personnesIds,
+        type: document.getElementById('conge-type').value,
+        motif: document.getElementById('conge-motif').value
+      };
+      UI.hideModal();
+      App.call('saveConge', data, function() {
+        App.toast('Congé enregistré', 'success');
+        var p2 = 2;
+        function d2(){ if(--p2===0) renderAll(); }
+        App.call('getConges',      null,                  function(d){ _congesData = Array.isArray(d)?d:[]; d2(); });
+        App.call('getCapaciteEtp', App.activeUap || null, function(d){ _capData    = Array.isArray(d)?d:[]; d2(); });
+      });
+    });
+  }
+
+  function _buildPeopleList(ecId, selectedIds) {
+    var people = _effectifsData.filter(function(p) {
+      return !ecId || String(p.ec_id) === String(ecId);
+    });
+    if (!people.length) {
+      return '<p style="color:var(--muted);font-size:12px;margin:0;">' +
+        (ecId ? 'Aucun effectif pour cet EC.' : 'Sélectionnez un EC pour voir les personnes.') + '</p>';
+    }
+    return people.map(function(p) {
+      var isChecked = selectedIds.indexOf(String(p.id)) !== -1;
+      var label = esc((p.prenom||'')+' '+(p.nom||'')).trim() || esc(p.id);
+      var sub = p.type ? ' <span style="font-size:10px;color:var(--muted);">'+esc(p.type)+'</span>' : '';
+      return '<label style="display:flex;align-items:center;gap:8px;padding:3px 0;cursor:pointer;font-size:12px;">' +
+        '<input type="checkbox" class="conge-person-cb" value="'+esc(p.id)+'"'+(isChecked?' checked':'')+' style="cursor:pointer;">' +
+        label + sub +
+      '</label>';
+    }).join('');
+  }
+
+  function _buildNbLabel(idsArr) {
+    var n = idsArr.length;
+    return n === 0 ? 'Aucune personne sélectionnée' : n + ' personne' + (n>1?'s':'') + ' sélectionnée' + (n>1?'s':'');
+  }
+
+  function _updateNbLabel() {
+    var checked = document.querySelectorAll('#conge-people-wrap input[type=checkbox]:checked');
+    var lbl = document.getElementById('conge-nb-label');
+    if (lbl) lbl.textContent = _buildNbLabel(Array.prototype.slice.call(checked));
+  }
+
+  function _bindPeopleCheckboxes() {
+    var cbs = document.querySelectorAll('.conge-person-cb');
+    cbs.forEach(function(cb) {
+      cb.addEventListener('change', _updateNbLabel);
+    });
+  }
+
+  return { render: render };
+})();
+</script>

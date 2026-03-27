@@ -1,0 +1,354 @@
+<script>
+// ============================================================
+// page-incidents.html — Gestion complète des incidents
+// ============================================================
+
+var PageIncidents = (function() {
+  'use strict';
+
+  var _incidents = [];
+  var _produits  = [];
+  var _ateliers  = [];
+
+  var _filterStatut   = 'en_cours';  // défaut : incidents actifs uniquement
+  var _filterPriorite = '';
+  var _filterProduit  = '';
+  var _search         = '';
+  var _archivesOpen   = false;
+
+  function init() {
+    var container = document.getElementById('page-container');
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div><div class="page-title">Incidents</div><div class="page-subtitle">Déclarations et suivi des aléas de production</div></div>' +
+        (App.hasPermission('editer_incidents')
+          ? '<button class="btn btn-primary" id="btn-add-incident">+ Déclarer un incident</button>'
+          : '') +
+      '</div>' +
+      '<div class="filter-bar">' +
+        '<input type="text" id="filter-search" class="filter-input" placeholder="Rechercher description...">' +
+        '<select id="filter-produit" class="filter-select"><option value="">Tous les MSN</option></select>' +
+        '<select id="filter-priorite" class="filter-select">' +
+          '<option value="">Toutes priorités</option>' +
+          '<option value="critique">Critique</option>' +
+          '<option value="haute">Haute</option>' +
+          '<option value="moyenne">Moyenne</option>' +
+          '<option value="basse">Basse</option>' +
+        '</select>' +
+        '<select id="filter-statut" class="filter-select">' +
+          '<option value="">Tous les actifs</option>' +
+          '<option value="en_cours" selected>En cours</option>' +
+        '</select>' +
+      '</div>' +
+      '<div id="incidents-kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px;"></div>' +
+      '<div class="card">' +
+        '<div id="incidents-list">' + UI.spinner() + '</div>' +
+      '</div>' +
+      '<div class="card" style="margin-top:16px;">' +
+        '<div id="archives-header" style="display:flex;justify-content:space-between;align-items:center;padding:14px 16px;cursor:pointer;border-bottom:1px solid var(--border);">' +
+          '<div style="display:flex;align-items:center;gap:10px;">' +
+            '<span style="font-weight:600;font-size:14px;">Archives</span>' +
+            '<span id="archives-count" style="font-size:12px;color:var(--text-muted);"></span>' +
+          '</div>' +
+          '<span id="archives-chevron" style="color:var(--text-muted);font-size:12px;">▶ Afficher</span>' +
+        '</div>' +
+        '<div id="incidents-archives" style="display:none;"></div>' +
+      '</div>';
+
+    if (App.hasPermission('editer_incidents')) {
+      document.getElementById('btn-add-incident').addEventListener('click', function() { openIncidentModal(null); });
+    }
+    document.getElementById('filter-search').addEventListener('input',   function() { _search = this.value.toLowerCase(); renderList(); });
+    document.getElementById('filter-statut').addEventListener('change',  function() { _filterStatut = this.value; renderList(); });
+    document.getElementById('filter-priorite').addEventListener('change',function() { _filterPriorite = this.value; renderList(); });
+    document.getElementById('filter-produit').addEventListener('change', function() { _filterProduit = this.value; renderList(); });
+
+    document.getElementById('archives-header').addEventListener('click', function() {
+      _archivesOpen = !_archivesOpen;
+      var el   = document.getElementById('incidents-archives');
+      var chev = document.getElementById('archives-chevron');
+      if (el) el.style.display = _archivesOpen ? 'block' : 'none';
+      if (chev) chev.textContent = _archivesOpen ? '▼ Masquer' : '▶ Afficher';
+      if (_archivesOpen) renderArchives();
+    });
+
+    loadData();
+  }
+
+  function loadData() {
+    var pending = 3;
+    function done() { pending--; if (pending === 0) { buildProduitFilter(); renderKpis(); renderList(); updateArchivesCount(); if (_archivesOpen) renderArchives(); } }
+
+    App.cachedRun('getIncidents', function(d) { _incidents = d; done(); }, onErr);
+    App.cachedRun('getProduits',  function(d) { _produits  = d; done(); }, onErr);
+    App.cachedRun('getAteliers',  function(d) { _ateliers  = d; done(); }, onErr);
+  }
+
+  function onErr(e) { App.toast(e.message, 'error'); }
+
+  function buildProduitFilter() {
+    var sel = document.getElementById('filter-produit');
+    if (!sel) return;
+    // Reconstruit les options
+    while (sel.options.length > 1) sel.remove(1);
+    _produits.forEach(function(p) {
+      var opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.numero_serie + (p.variante ? ' · ' + p.variante : '');
+      sel.appendChild(opt);
+    });
+  }
+
+  function renderKpis() {
+    var incF = _incidents.filter(function(i) { return _usineFilter(i); });
+    var total    = incF.length;
+    var ouverts  = incF.filter(function(i) { return i.statut === 'en_cours'; }).length;
+    var critiques = incF.filter(function(i) { return i.statut === 'en_cours' && i.priorite === 'critique'; }).length;
+    var impactTotal = incF.reduce(function(acc, i) { return acc + (parseFloat(i.impact_jours) || 0); }, 0);
+
+    document.getElementById('incidents-kpis').innerHTML =
+      UI.kpiCard('Total', total, 'incidents déclarés', 'kpi-accent') +
+      UI.kpiCard('En cours', ouverts, 'non résolus', ouverts > 0 ? 'kpi-warning' : 'kpi-success') +
+      UI.kpiCard('Critiques', critiques, 'ouverts', critiques > 0 ? 'kpi-danger' : 'kpi-success') +
+      UI.kpiCard('Impact total', impactTotal.toFixed(1) + 'j', 'retard cumulé', 'kpi-muted');
+  }
+
+  function updateArchivesCount() {
+    var n = _incidents.filter(function(i) { return i.statut === 'résolu'; }).length;
+    var el = document.getElementById('archives-count');
+    if (el) el.textContent = n > 0 ? '(' + n + ' incident' + (n > 1 ? 's' : '') + ' résolu' + (n > 1 ? 's' : '') + ')' : '';
+  }
+
+  function renderArchives() {
+    var el = document.getElementById('incidents-archives');
+    if (!el) return;
+    var resolved = _incidents.filter(function(i) { return i.statut === 'résolu'; })
+      .sort(function(a, b) { return new Date(b.date) - new Date(a.date); });
+    if (!resolved.length) { el.innerHTML = UI.emptyState('Aucun incident archivé.'); return; }
+
+    var html = '<table><thead><tr>' +
+      '<th>Date</th><th>MSN</th><th>Atelier</th><th>Description</th>' +
+      '<th>Impact</th><th>Priorité</th><th></th></tr></thead><tbody>';
+    resolved.forEach(function(inc) {
+      var p = _produits.find(function(x) { return parseInt(x.id) === parseInt(inc.produit_id); });
+      var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(inc.atelier_id); });
+      html += '<tr style="opacity:0.75;">' +
+        '<td style="white-space:nowrap;">' + App.formatDate(inc.date) + '</td>' +
+        '<td><span style="font-weight:600;">' + escHtml(p ? p.numero_serie : '#' + inc.produit_id) + '</span></td>' +
+        '<td>' + escHtml(a ? a.nom : '#' + inc.atelier_id) + '</td>' +
+        '<td style="font-size:12px;">' + escHtml(inc.description) + '</td>' +
+        '<td>' + (parseFloat(inc.impact_jours) > 0 ? inc.impact_jours + 'j' : '—') + '</td>' +
+        '<td>' + App.badgePriorite(inc.priorite) + '</td>' +
+        '<td style="text-align:right;">' +
+          (App.hasPermission('editer_incidents')
+            ? '<button class="btn btn-danger btn-sm" onclick="PageIncidents._supprimer(' + inc.id + ')">✕</button>'
+            : '') +
+        '</td>' +
+      '</tr>';
+    });
+    html += '</tbody></table>';
+    el.innerHTML = html;
+  }
+
+  function _usineFilter(inc) {
+    var filteredProduits = App.filterByUsine(_produits);
+    var ids = {};
+    filteredProduits.forEach(function(p) { ids[parseInt(p.id)] = true; });
+    return ids[parseInt(inc.produit_id)];
+  }
+
+  function renderList() {
+    var filtered = _incidents.filter(function(inc) {
+      if (inc.statut === 'résolu') return false;  // toujours exclus du panneau principal
+      if (!_usineFilter(inc)) return false;
+      var okStatut   = !_filterStatut   || inc.statut === _filterStatut;
+      var okPriorite = !_filterPriorite || inc.priorite === _filterPriorite;
+      var okProduit  = !_filterProduit  || parseInt(inc.produit_id) === parseInt(_filterProduit);
+      var okSearch   = !_search         || (inc.description || '').toLowerCase().indexOf(_search) !== -1;
+      return okStatut && okPriorite && okProduit && okSearch;
+    });
+
+    // Trie : critiques d'abord, puis par date décroissante
+    var prioOrder = { critique:0, haute:1, moyenne:2, basse:3 };
+    filtered.sort(function(a, b) {
+      if (a.statut !== b.statut) return a.statut === 'en_cours' ? -1 : 1;
+      var pa = prioOrder[a.priorite] !== undefined ? prioOrder[a.priorite] : 2;
+      var pb = prioOrder[b.priorite] !== undefined ? prioOrder[b.priorite] : 2;
+      if (pa !== pb) return pa - pb;
+      return new Date(b.date) - new Date(a.date);
+    });
+
+    if (!filtered.length) {
+      document.getElementById('incidents-list').innerHTML = UI.emptyState('Aucun incident trouvé.');
+      return;
+    }
+
+    var html = '<table><thead><tr>' +
+      '<th style="width:90px;">Date</th>' +
+      '<th style="width:100px;">MSN</th>' +
+      '<th style="width:110px;">Atelier</th>' +
+      '<th>Description</th>' +
+      '<th style="width:70px;text-align:center;">Impact</th>' +
+      '<th style="width:85px;">Priorité</th>' +
+      '<th style="width:85px;">Statut</th>' +
+      '<th style="width:120px;"></th>' +
+      '</tr></thead><tbody>';
+
+    filtered.forEach(function(inc) {
+      var p = _produits.find(function(x) { return parseInt(x.id) === parseInt(inc.produit_id); });
+      var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(inc.atelier_id); });
+      var rowClass = inc.priorite === 'critique' && inc.statut === 'en_cours' ? ' style="background:rgba(239,68,68,0.06);"' : '';
+      var borderLeft = inc.statut === 'en_cours' ? 'border-left:3px solid ' + prioriteColor(inc.priorite) + ';' : '';
+
+      html += '<tr' + rowClass + '>' +
+        '<td style="white-space:nowrap;' + borderLeft + '">' + App.formatDate(inc.date) + '</td>' +
+        '<td><span style="font-weight:600;">' + escHtml(p ? p.numero_serie : '#' + inc.produit_id) + '</span></td>' +
+        '<td>' + escHtml(a ? a.nom : '#' + inc.atelier_id) + '</td>' +
+        '<td>' +
+          '<div style="font-size:13px;">' + escHtml(inc.description) + '</div>' +
+          (inc.cree_par ? '<div style="font-size:11px;color:var(--text-muted);">Par ' + escHtml(inc.cree_par.split('@')[0]) + '</div>' : '') +
+        '</td>' +
+        '<td style="text-align:center;">' + (parseFloat(inc.impact_jours) > 0 ? '<span style="font-weight:600;">' + inc.impact_jours + '</span> j' : '—') + '</td>' +
+        '<td>' + App.badgePriorite(inc.priorite) + '</td>' +
+        '<td>' + App.badgeStatut(inc.statut) + '</td>' +
+        '<td style="text-align:right;white-space:nowrap;">' +
+          (App.hasPermission('editer_incidents')
+            ? '<button class="btn btn-ghost btn-sm" title="Modifier" onclick="PageIncidents._editer(' + inc.id + ')">✎</button> ' +
+              (inc.statut !== 'résolu'
+                ? '<button class="btn btn-success btn-sm" title="Résoudre" onclick="PageIncidents._resoudre(' + inc.id + ')">✓</button> '
+                : '') +
+              '<button class="btn btn-danger btn-sm" title="Supprimer" onclick="PageIncidents._supprimer(' + inc.id + ')">✕</button>'
+            : '') +
+        '</td>' +
+      '</tr>';
+    });
+
+    html += '</tbody></table>';
+    document.getElementById('incidents-list').innerHTML = html;
+  }
+
+  // ── Modal incident (création + édition) ───────────────────
+
+  function openIncidentModal(incident) {
+    var isEdit = !!incident;
+    var today  = new Date().toISOString().split('T')[0];
+
+    var produitOptions = _produits.map(function(p) {
+      return { value: p.id, label: p.numero_serie + (p.variante ? ' · ' + p.variante : '') };
+    });
+    var atelierOptions = _ateliers.map(function(a) { return { value: a.id, label: a.nom }; });
+
+    var body =
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">MSN / Produit *</label>' +
+          UI.buildSelect('inc-produit', produitOptions, isEdit ? incident.produit_id : '', 'Sélectionner...') + '</div>' +
+        '<div class="form-group"><label class="form-label">Atelier *</label>' +
+          UI.buildSelect('inc-atelier', atelierOptions, isEdit ? incident.atelier_id : '', 'Sélectionner...') + '</div>' +
+      '</div>' +
+      '<div class="form-group"><label class="form-label">Description *</label>' +
+        '<textarea id="inc-desc" class="form-textarea" placeholder="Décrivez l\'incident, ses causes, ses conséquences...">' +
+          (isEdit ? escHtml(incident.description) : '') + '</textarea></div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">Date</label>' +
+          '<input type="date" id="inc-date" class="form-input" value="' + (isEdit ? (incident.date || today) : today) + '"></div>' +
+        '<div class="form-group"><label class="form-label">Impact (jours)</label>' +
+          '<input type="number" id="inc-impact" class="form-input" value="' + (isEdit ? (incident.impact_jours || 0) : 0) + '" min="0" step="0.5"></div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group"><label class="form-label">Priorité</label>' +
+          UI.buildSelect('inc-priorite', [
+            {value:'critique', label:'Critique'},
+            {value:'haute',    label:'Haute'},
+            {value:'moyenne',  label:'Moyenne'},
+            {value:'basse',    label:'Basse'}
+          ], isEdit ? (incident.priorite || 'moyenne') : 'moyenne', null) + '</div>' +
+        '<div class="form-group"><label class="form-label">Statut</label>' +
+          UI.buildSelect('inc-statut', [
+            {value:'en_cours', label:'En cours'},
+            {value:'résolu',   label:'Résolu'}
+          ], isEdit ? (incident.statut || 'en_cours') : 'en_cours', null) + '</div>' +
+      '</div>';
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-save-incident">' + (isEdit ? 'Enregistrer' : 'Déclarer') + '</button>';
+
+    App.openModal(isEdit ? 'Modifier l\'incident' : 'Déclarer un incident', body, footer);
+    setTimeout(function() {
+      document.getElementById('btn-save-incident').addEventListener('click', function() { saveIncident(incident ? incident.id : null); });
+    }, 50);
+  }
+
+  function saveIncident(id) {
+    var produitId = document.getElementById('inc-produit').value;
+    var atelierId = document.getElementById('inc-atelier').value;
+    var desc      = document.getElementById('inc-desc').value.trim();
+
+    if (!produitId || !atelierId || !desc) {
+      App.toast('Veuillez remplir tous les champs obligatoires.', 'error');
+      return;
+    }
+
+    var obj = {
+      produit_id:   parseInt(produitId),
+      atelier_id:   parseInt(atelierId),
+      description:  desc,
+      impact_jours: parseFloat(document.getElementById('inc-impact').value) || 0,
+      priorite:     document.getElementById('inc-priorite').value,
+      statut:       document.getElementById('inc-statut').value,
+      date:         document.getElementById('inc-date').value
+    };
+    if (id) obj.id = id;
+
+    var btn = document.getElementById('btn-save-incident');
+    UI.btnLoading(btn);
+    var fn = id ? 'updateIncident' : 'addIncident';
+
+    google.script.run
+      .withSuccessHandler(function() {
+        App.closeModal();
+        App.toast(id ? 'Incident mis à jour.' : 'Incident déclaré.', 'success');
+        App.invalidateCache(['getIncidents']); loadData();
+      })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      [fn](obj);
+  }
+
+  function prioriteColor(p) {
+    return { critique:'#ef4444', haute:'#f59e0b', moyenne:'#0ea5e9', basse:'#64748b' }[p] || '#64748b';
+  }
+
+  function escHtml(str) {
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  return {
+    init: init,
+    _editer: function(id) {
+      openIncidentModal(_incidents.find(function(i) { return parseInt(i.id) === id; }));
+    },
+    _resoudre: function(id) {
+      UI.confirm('Marquer cet incident comme résolu ?', function() {
+        google.script.run
+          .withSuccessHandler(function() {
+            App.toast('Incident résolu.', 'success');
+            App.invalidateCache(['getIncidents']); loadData();
+          })
+          .withFailureHandler(onErr)
+          .updateIncidentStatut(id, 'résolu');
+      });
+    },
+    _supprimer: function(id) {
+      UI.confirm('Supprimer cet incident définitivement ?', function() {
+        google.script.run
+          .withSuccessHandler(function() {
+            App.toast('Incident supprimé.', 'success');
+            App.invalidateCache(['getIncidents']); loadData();
+          })
+          .withFailureHandler(onErr)
+          .deleteIncident(id);
+      });
+    }
+  };
+})();
+</script>

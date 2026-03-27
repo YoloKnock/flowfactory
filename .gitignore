@@ -1,0 +1,21 @@
+# Données sensibles de production
+testbus/
+
+# Archives
+*.zip
+
+# Build output
+flowfactory-v2/dist/
+flowfactory-v2/aaaa.zip
+
+# Fichiers système Windows
+desktop.ini
+Thumbs.db
+
+# Apps Script credentials (généré par clasp)
+flowfactory-v2/.clasp.json
+.clasprc.json
+
+# Dossiers Claude Code internes
+Claude/
+.claude/

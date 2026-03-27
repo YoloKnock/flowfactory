@@ -1,0 +1,392 @@
+<script>
+// ============================================================
+// page-dashboard.html — Dashboard chef de prod
+// Vue d'ensemble : alertes, KPIs, passages à valider, incidents
+// ============================================================
+
+var PageDashboard = (function() {
+  'use strict';
+
+  var _produits  = [];
+  var _suivi     = [];
+  var _ateliers  = [];
+  var _incidents = [];
+
+  function init() {
+    var container = document.getElementById('page-container');
+    var config = App.getState().config;
+    var nomUsine = config.nom_usine || 'Usine';
+    var today = new Date().toLocaleDateString('fr-FR', { weekday:'long', day:'2-digit', month:'long', year:'numeric' });
+
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Dashboard</div>' +
+          '<div class="page-subtitle">' + escHtml(nomUsine) + ' · ' + today + '</div>' +
+        '</div>' +
+        '<button class="btn btn-secondary btn-sm" id="dash-refresh">↺ Rafraîchir</button>' +
+      '</div>' +
+      '<div id="dash-alerts"></div>' +
+      '<div id="kpi-grid" class="kpi-grid">' + UI.spinner() + '</div>' +
+      '<div id="dash-actions" style="margin-bottom:16px;"></div>' +
+      '<div id="dash-main" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:0;"></div>' +
+      '<div id="dash-ateliers" style="margin-top:16px;"></div>';
+
+    document.getElementById('dash-refresh').addEventListener('click', loadData);
+    loadData();
+  }
+
+  function loadData() {
+    document.getElementById('kpi-grid').innerHTML = UI.spinner();
+    document.getElementById('dash-alerts').innerHTML = '';
+    document.getElementById('dash-main').innerHTML = '';
+
+    var pending = 4;
+    function done() { pending--; if (pending === 0) render(); }
+
+    App.cachedRun('getProduits',  function(d) { _produits  = d; done(); }, onErr);
+    App.cachedRun('getSuivi',     function(d) { _suivi     = d; done(); }, onErr);
+    App.cachedRun('getAteliers',  function(d) { _ateliers  = d; done(); }, onErr);
+    App.cachedRun('getIncidents', function(d) { _incidents = d; done(); }, onErr);
+  }
+
+  function onErr(e) { App.toast(e.message, 'error'); }
+
+  function render() {
+    var today = new Date(); today.setHours(0,0,0,0);
+
+    // ── Filtre agence active ───────────────────────────────────
+    var _produitsFiltered = App.filterByUsine(_produits);
+    var _filteredIds = {};
+    _produitsFiltered.forEach(function(p) { _filteredIds[parseInt(p.id)] = true; });
+    var _incFiltered = _incidents.filter(function(i) { return _filteredIds[parseInt(i.produit_id)]; });
+
+    // ── Calcule les statuts globaux par produit ───────────────
+    var produitsAvecStatut = _produitsFiltered.map(function(p) {
+      var sp = _suivi.filter(function(s) { return parseInt(s.produit_id) === parseInt(p.id); });
+      var enCours  = sp.filter(function(s) { return s.statut === 'en_cours'; });
+      var termines = sp.filter(function(s) { return s.statut === 'terminé'; });
+      var retard   = _calculerRetardProduit(p, sp);
+      var statut   = enCours.length > 0 ? 'en_cours' : (termines.length >= _ateliers.length && _ateliers.length > 0 ? 'terminé' : 'planifié');
+      return Object.assign({}, p, { _sp: sp, _enCours: enCours, _termines: termines, _retard: retard, _statut: statut });
+    });
+
+    // ── Bandeaux d'alerte ─────────────────────────────────────
+    var alertes = [];
+
+    // MSN en retard sur livraison
+    produitsAvecStatut.forEach(function(p) {
+      if (p.date_livraison_prevue && p._statut !== 'terminé') {
+        var dateLiv = new Date(p.date_livraison_prevue);
+        if (dateLiv < today) {
+          alertes.push({ type:'danger', msg: escHtml(p.numero_serie) + ' — Livraison dépassée (prévue le ' + App.formatDate(p.date_livraison_prevue) + ')' });
+        } else {
+          var joursRestants = Math.round((dateLiv - today) / 86400000);
+          if (joursRestants <= 7) {
+            alertes.push({ type:'warning', msg: escHtml(p.numero_serie) + ' — Livraison dans ' + joursRestants + ' j (le ' + App.formatDate(p.date_livraison_prevue) + ')' });
+          }
+        }
+      }
+    });
+
+    // Incidents critiques ouverts
+    _incFiltered.filter(function(i) { return i.statut === 'en_cours' && i.priorite === 'critique'; }).forEach(function(i) {
+      var p = _produits.find(function(x) { return parseInt(x.id) === parseInt(i.produit_id); });
+      alertes.push({ type:'danger', msg: 'Incident critique · ' + escHtml(p ? p.numero_serie : '#' + i.produit_id) + ' — ' + escHtml(i.description) });
+    });
+
+    var alertsHtml = '';
+    alertes.forEach(function(a) {
+      alertsHtml += '<div class="alert-banner alert-' + a.type + '">' +
+        '<span class="alert-icon">' + (a.type === 'danger' ? '⚠' : '!') + '</span>' +
+        '<span>' + a.msg + '</span>' +
+        '</div>';
+    });
+    document.getElementById('dash-alerts').innerHTML = alertsHtml;
+
+    // ── KPIs ──────────────────────────────────────────────────
+    var enProduction = produitsAvecStatut.filter(function(p) { return p._statut === 'en_cours'; }).length;
+    var terminesTotal = produitsAvecStatut.filter(function(p) { return p._statut === 'terminé'; }).length;
+
+    // Suivi filtré par produit de l'agence
+    var _suiviFiltered = _suivi.filter(function(s) { return _filteredIds[parseInt(s.produit_id)]; });
+    var totalOps    = _suiviFiltered.length;
+    var terminesOps = _suiviFiltered.filter(function(s) { return s.statut === 'terminé'; }).length;
+    var tauxCompl   = totalOps > 0 ? Math.round((terminesOps / totalOps) * 100) : 0;
+
+    var enRetard = produitsAvecStatut.filter(function(p) { return p._retard > 0; }).length;
+
+    var incOuverts   = _incFiltered.filter(function(i) { return i.statut === 'en_cours'; }).length;
+    var incCritiques = _incFiltered.filter(function(i) { return i.statut === 'en_cours' && i.priorite === 'critique'; }).length;
+
+    // Passages en attente de validation (opérations en cours avec valider_passages)
+    var aValider = _suiviFiltered.filter(function(s) { return s.statut === 'en_cours'; }).length;
+
+    document.getElementById('kpi-grid').innerHTML =
+      UI.kpiCard('En production', enProduction, _produitsFiltered.length + ' produits · ' + terminesTotal + ' terminés', 'kpi-accent') +
+      UI.kpiCard('Complétion', tauxCompl + '%', terminesOps + '/' + totalOps + ' opérations', tauxCompl >= 70 ? 'kpi-success' : 'kpi-warning') +
+      UI.kpiCard('En retard', enRetard, 'produit(s) hors délai atelier', enRetard > 0 ? 'kpi-danger' : 'kpi-success') +
+      UI.kpiCard('Incidents ouverts', incOuverts, incCritiques + ' critique(s)', incOuverts > 0 ? 'kpi-warning' : 'kpi-success');
+
+    // ── Panneau passages à valider ─────────────────────────────
+    var validationHtml = '<div class="card"><div class="card-header">' +
+      '<div class="card-title">Passages en cours (' + aValider + ')</div>' +
+      '</div>';
+
+    if (!aValider) {
+      validationHtml += UI.emptyState('Aucune opération en cours.');
+    } else {
+      var enCoursItems = _suiviFiltered
+        .filter(function(s) { return s.statut === 'en_cours'; })
+        .sort(function(a, b) { return new Date(a.date_debut) - new Date(b.date_debut) });
+
+      validationHtml += '<div style="display:flex;flex-direction:column;gap:8px;">';
+      enCoursItems.slice(0, 8).forEach(function(s) {
+        var p = _produits.find(function(x) { return parseInt(x.id) === parseInt(s.produit_id); });
+        var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(s.atelier_id); });
+        var nomProduit = p ? p.numero_serie : '#' + s.produit_id;
+        var nomAtelier = a ? a.nom : '#' + s.atelier_id;
+        var couleur = a ? a.couleur : '#3B82F6';
+        var joursEcoules = s.date_debut ? Math.floor((today - new Date(s.date_debut)) / 86400000) : 0;
+        var tempsPrev = a ? parseFloat(a.temps_previsionnel_jours) : 0;
+        var enRetardItem = joursEcoules > tempsPrev * 1.5;
+        var pct = tempsPrev > 0 ? Math.min(100, Math.round((joursEcoules / tempsPrev) * 100)) : 0;
+
+        validationHtml += '<div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-base);border-radius:8px;">' +
+          '<div style="width:4px;height:36px;background:' + couleur + ';border-radius:2px;flex-shrink:0;"></div>' +
+          '<div style="flex:1;min-width:0;">' +
+            '<div style="display:flex;justify-content:space-between;margin-bottom:3px;">' +
+              '<span style="font-size:13px;font-weight:600;">' + escHtml(nomProduit) + '</span>' +
+              '<span style="font-size:11px;color:var(--text-muted);">' + joursEcoules + 'j / ' + tempsPrev + 'j prév.</span>' +
+            '</div>' +
+            '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:4px;">' + escHtml(nomAtelier) + ' · depuis le ' + App.formatDateShort(s.date_debut) + '</div>' +
+            '<div style="height:4px;background:var(--border);border-radius:2px;overflow:hidden;">' +
+              '<div style="height:100%;width:' + pct + '%;background:' + (enRetardItem ? '#ef4444' : couleur) + ';transition:width 0.4s;"></div>' +
+            '</div>' +
+          '</div>' +
+          (App.hasPermission('valider_passages')
+            ? '<button class="btn btn-success btn-sm" style="flex-shrink:0;" onclick="PageDashboard._valider(' + s.id + ',\'' + escHtml(nomProduit) + '\',\'' + escHtml(nomAtelier) + '\')">✓ Valider</button>'
+            : '') +
+        '</div>';
+      });
+      if (enCoursItems.length > 8) {
+        validationHtml += '<div style="text-align:center;font-size:12px;color:var(--text-muted);padding:6px;">+ ' + (enCoursItems.length - 8) + ' autres — voir page Produits</div>';
+      }
+      validationHtml += '</div>';
+    }
+    validationHtml += '</div>';
+
+    // ── Panneau incidents ─────────────────────────────────────
+    var incPanelHtml = '<div class="card"><div class="card-header">' +
+      '<div class="card-title">Incidents non résolus</div>' +
+      (App.hasPermission('editer_incidents') ? '<button class="btn btn-primary btn-sm" onclick="App.navigate(\'incidents\')">Gérer</button>' : '') +
+      '</div>';
+
+    var incOuverts2 = _incFiltered
+      .filter(function(i) { return i.statut === 'en_cours'; })
+      .sort(function(a,b) {
+        var order = { critique:0, haute:1, moyenne:2, basse:3 };
+        return (order[a.priorite] || 2) - (order[b.priorite] || 2);
+      });
+
+    if (!incOuverts2.length) {
+      incPanelHtml += UI.emptyState('Aucun incident en cours. ✓');
+    } else {
+      incPanelHtml += '<div style="display:flex;flex-direction:column;gap:8px;">';
+      incOuverts2.slice(0, 6).forEach(function(inc) {
+        var p = _produits.find(function(x) { return parseInt(x.id) === parseInt(inc.produit_id); });
+        var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(inc.atelier_id); });
+        incPanelHtml +=
+          '<div style="padding:10px 12px;background:var(--bg-base);border-radius:8px;border-left:3px solid ' + prioriteColor(inc.priorite) + ';">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">' +
+            '<span style="font-size:12px;font-weight:600;">' + escHtml(p ? p.numero_serie : '—') + ' · ' + escHtml(a ? a.nom : '—') + '</span>' +
+            App.badgePriorite(inc.priorite) +
+          '</div>' +
+          '<div style="font-size:12px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(inc.description) + '</div>' +
+          '<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">' + App.formatDate(inc.date) + (parseFloat(inc.impact_jours) > 0 ? ' · ' + inc.impact_jours + 'j d\'impact' : '') + '</div>' +
+          '</div>';
+      });
+      if (incOuverts2.length > 6) {
+        incPanelHtml += '<div style="text-align:center;font-size:12px;color:var(--text-muted);padding:4px;">+ ' + (incOuverts2.length - 6) + ' autres</div>';
+      }
+      incPanelHtml += '</div>';
+    }
+    incPanelHtml += '</div>';
+
+    document.getElementById('dash-main').innerHTML = validationHtml + incPanelHtml;
+
+    // ── Actions prioritaires ──────────────────────────────────
+    var actions = [];
+
+    produitsAvecStatut.forEach(function(p) {
+      if (!p.date_livraison_prevue || p._statut === 'terminé') return;
+      var dateLiv = new Date(p.date_livraison_prevue);
+      if (dateLiv < today) {
+        var dep = Math.round((today - dateLiv) / 86400000);
+        actions.push({ urgence:'critique', icon:'⚠', label: escHtml(p.numero_serie) + ' — livraison dépassée de ' + dep + 'j', detail: 'Prévu le ' + App.formatDate(p.date_livraison_prevue), score: 1000 + dep * 10 });
+      } else {
+        var restLiv = Math.round((dateLiv - today) / 86400000);
+        if (restLiv <= 7) actions.push({ urgence:'haute', icon:'!', label: escHtml(p.numero_serie) + ' — livraison dans ' + restLiv + 'j', detail: 'Le ' + App.formatDate(p.date_livraison_prevue), score: 900 - restLiv * 5 });
+      }
+    });
+
+    _incFiltered.filter(function(i) { return i.statut === 'en_cours' && i.priorite === 'critique'; }).forEach(function(inc) {
+      var p = _produits.find(function(x) { return parseInt(x.id) === parseInt(inc.produit_id); });
+      var impJ = parseFloat(inc.impact_jours) || 0;
+      actions.push({ urgence:'critique', icon:'⚠', label: 'Incident critique · ' + escHtml(p ? p.numero_serie : '—'), detail: escHtml(inc.description) + (impJ > 0 ? ' · ' + impJ + 'j d\'impact' : ''), score: 950 + impJ * 10 });
+    });
+
+    produitsAvecStatut.forEach(function(p) {
+      p._enCours.forEach(function(s) {
+        var a = _ateliers.find(function(x) { return parseInt(x.id) === parseInt(s.atelier_id); });
+        if (!a || !s.date_debut) return;
+        var finPrev2 = App.addJoursOuvres(new Date(s.date_debut), parseFloat(a.temps_previsionnel_jours));
+        var retJ = Math.round((today - finPrev2) / 86400000);
+        if (retJ > 2) actions.push({ urgence:'haute', icon:'↓', label: escHtml(p.numero_serie) + ' — retard à ' + escHtml(a.nom), detail: '+' + retJ + 'j vs temps prévu (' + parseFloat(a.temps_previsionnel_jours) + 'j)', score: 700 + retJ * 5 });
+      });
+    });
+
+    _incFiltered.filter(function(i) { return i.statut === 'en_cours' && i.priorite === 'haute'; }).forEach(function(inc) {
+      var p = _produits.find(function(x) { return parseInt(x.id) === parseInt(inc.produit_id); });
+      actions.push({ urgence:'haute', icon:'!', label: 'Incident · ' + escHtml(p ? p.numero_serie : '—'), detail: escHtml(inc.description), score: 600 + (parseFloat(inc.impact_jours) || 0) * 10 });
+    });
+
+    actions.sort(function(a, b) { return b.score - a.score; });
+
+    var actionsEl = document.getElementById('dash-actions');
+    if (actions.length === 0) {
+      actionsEl.innerHTML = '';
+    } else {
+      var actColors = { critique:'#ef4444', haute:'#f59e0b' };
+      var actHtml = '<div class="card"><div class="card-header"><div class="card-title">Actions prioritaires</div>' +
+        '<span style="font-size:12px;color:var(--text-muted);">' + actions.length + ' point' + (actions.length > 1 ? 's' : '') + ' d\'attention</span></div>' +
+        '<div style="display:grid;gap:8px;">';
+      actions.slice(0, 8).forEach(function(act) {
+        var col = actColors[act.urgence] || '#64748b';
+        actHtml += '<div style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;background:var(--bg-base);border-radius:8px;border-left:3px solid ' + col + ';">' +
+          '<span style="font-size:16px;line-height:1.2;flex-shrink:0;color:' + col + ';">' + act.icon + '</span>' +
+          '<div>' +
+            '<div style="font-size:13px;font-weight:600;">' + act.label + '</div>' +
+            '<div style="font-size:11px;color:var(--text-muted);margin-top:1px;">' + act.detail + '</div>' +
+          '</div>' +
+        '</div>';
+      });
+      actHtml += '</div></div>';
+      actionsEl.innerHTML = actHtml;
+    }
+
+    // ── Répartition par atelier ───────────────────────────────
+    var atelierStats = _ateliers.map(function(a) {
+      var enCoursA = _suiviFiltered.filter(function(s) {
+        return parseInt(s.atelier_id) === parseInt(a.id) && s.statut === 'en_cours';
+      });
+      var lateCount = enCoursA.filter(function(s) {
+        if (!s.date_debut) return false;
+        var fp = App.addJoursOuvres(new Date(s.date_debut), parseFloat(a.temps_previsionnel_jours));
+        return fp < today;
+      }).length;
+      return { atelier: a, total: enCoursA.length, late: lateCount };
+    }).filter(function(x) { return x.total > 0; });
+
+    var atelHtml = '';
+    if (atelierStats.length > 0) {
+      var maxTotal = atelierStats.reduce(function(m, x) { return Math.max(m, x.total); }, 1);
+      atelHtml = '<div class="card"><div class="card-header"><div class="card-title">Répartition en cours par poste</div></div>' +
+        '<div style="display:grid;gap:10px;">';
+      atelierStats.sort(function(a, b) { return b.total - a.total; }).forEach(function(s) {
+        var col = s.atelier.couleur || '#3B82F6';
+        var pct = Math.round((s.total / maxTotal) * 100);
+        var lateLabel = s.late > 0 ? ' <span style="color:#ef4444;font-size:11px;">(' + s.late + ' en retard)</span>' : '';
+        atelHtml +=
+          '<div style="display:flex;align-items:center;gap:12px;">' +
+          '<div style="width:120px;font-size:12px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(s.atelier.nom) + '</div>' +
+          '<div style="flex:1;height:14px;background:var(--border);border-radius:7px;overflow:hidden;">' +
+            '<div style="height:100%;width:' + pct + '%;background:' + col + (s.late > 0 ? ';background:linear-gradient(90deg,' + col + ' ' + Math.round((s.total - s.late) / s.total * 100) + '%,#ef4444 0%)' : '') + ';border-radius:7px;transition:width .4s;"></div>' +
+          '</div>' +
+          '<div style="font-size:12px;font-weight:700;color:' + col + ';min-width:20px;text-align:right;">' + s.total + '</div>' +
+          lateLabel +
+          '</div>';
+      });
+      atelHtml += '</div></div>';
+    }
+    document.getElementById('dash-ateliers').innerHTML = atelHtml;
+  }
+
+  // ── Validation rapide depuis le dashboard ─────────────────
+
+  function openValidationModal(suiviId, nomProduit, nomAtelier) {
+    if (!App.hasPermission('valider_passages')) { App.toast('Permission refusée.', 'error'); return; }
+    var today = new Date().toISOString().split('T')[0];
+    var body =
+      '<div style="margin-bottom:16px;padding:12px;background:var(--bg-base);border-radius:8px;">' +
+        '<div style="font-weight:600;margin-bottom:2px;">' + escHtml(nomProduit) + '</div>' +
+        '<div style="font-size:13px;color:var(--text-muted);">Atelier : ' + escHtml(nomAtelier) + '</div>' +
+      '</div>' +
+      '<div class="form-group"><label class="form-label">Date de validation</label>' +
+        '<input type="date" id="val-date" class="form-input" value="' + today + '"></div>' +
+      '<div class="form-group"><label class="form-label">Notes (optionnel)</label>' +
+        '<textarea id="val-notes" class="form-textarea" placeholder="Observations, raisons..."></textarea></div>' +
+      '<div class="form-group">' +
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">' +
+          '<input type="checkbox" id="val-ouvrir" checked style="width:16px;height:16px;"> ' +
+          'Ouvrir automatiquement les ateliers suivants' +
+        '</label>' +
+      '</div>';
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-success" id="btn-confirmer-val">✓ Confirmer la validation</button>';
+
+    App.openModal('Valider le passage', body, footer);
+    setTimeout(function() {
+      document.getElementById('btn-confirmer-val').addEventListener('click', function() {
+        var btn = this;
+        UI.btnLoading(btn);
+        google.script.run
+          .withSuccessHandler(function(r) {
+            App.closeModal();
+            App.toast(r.message, 'success');
+            App.invalidateCache(['getSuivi']);
+            loadData();
+          })
+          .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+          .validerPassageManuel({
+            suivi_id: suiviId,
+            date_fin: document.getElementById('val-date').value,
+            notes: document.getElementById('val-notes').value.trim(),
+            ouvrir_suivants: document.getElementById('val-ouvrir').checked
+          });
+      });
+    }, 50);
+  }
+
+  function _calculerRetardProduit(produit, sp) {
+    // Retard = nb d'opérations en retard sur le temps prévu
+    var today = new Date(); today.setHours(0,0,0,0);
+    var retard = 0;
+    sp.forEach(function(s) {
+      if (!s.date_debut) return;
+      var atelier = _ateliers.find(function(a) { return parseInt(a.id) === parseInt(s.atelier_id); });
+      var temps = atelier ? parseFloat(atelier.temps_previsionnel_jours) : 1;
+      var debut = new Date(s.date_debut);
+      var finPrev = App.addJoursOuvres(debut, temps);
+      var finEff  = s.date_fin ? new Date(s.date_fin) : today;
+      if (finEff > finPrev) retard++;
+    });
+    return retard;
+  }
+
+  function prioriteColor(p) {
+    return { critique:'#ef4444', haute:'#f59e0b', moyenne:'#0ea5e9', basse:'#64748b' }[p] || '#64748b';
+  }
+
+  function escHtml(str) {
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  return {
+    init: init,
+    _valider: function(id, nomProduit, nomAtelier) { openValidationModal(id, nomProduit, nomAtelier); }
+  };
+})();
+</script>

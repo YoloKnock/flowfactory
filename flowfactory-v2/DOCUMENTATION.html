@@ -1,0 +1,1231 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FlowFactory v2 — Documentation technique</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface-2: #334155;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #0ea5e9;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #8b5cf6;
+    --orange: #f97316;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; font-size: 14px; line-height: 1.7; }
+
+  /* Layout */
+  .layout { display: flex; min-height: 100vh; }
+  nav { width: 260px; min-width: 260px; background: var(--surface); border-right: 1px solid var(--border); position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 24px 0; }
+  nav .logo { padding: 0 20px 20px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+  nav .logo h2 { font-size: 16px; font-weight: 700; color: var(--accent); }
+  nav .logo p { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  nav a { display: block; padding: 6px 20px; font-size: 12px; color: var(--muted); text-decoration: none; border-left: 2px solid transparent; transition: all .15s; }
+  nav a:hover { color: var(--text); background: var(--surface-2); }
+  nav a.active { color: var(--accent); border-left-color: var(--accent); background: rgba(14,165,233,.08); }
+  nav .nav-section { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); padding: 14px 20px 4px; }
+  main { flex: 1; padding: 40px 48px; max-width: 960px; }
+
+  /* Typography */
+  h1 { font-size: 28px; font-weight: 800; margin-bottom: 8px; }
+  h2 { font-size: 20px; font-weight: 700; margin: 40px 0 16px; padding-bottom: 10px; border-bottom: 1px solid var(--border); color: var(--accent); }
+  h3 { font-size: 15px; font-weight: 700; margin: 28px 0 10px; color: var(--text); }
+  h4 { font-size: 13px; font-weight: 600; margin: 18px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  p { margin-bottom: 12px; color: #cbd5e1; }
+  strong { color: var(--text); }
+  code { background: var(--surface-2); padding: 1px 6px; border-radius: 4px; font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 12px; color: #f59e0b; }
+
+  /* Cards */
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px 24px; margin-bottom: 16px; }
+  .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; margin-bottom: 20px; }
+
+  /* Badges */
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .badge-blue { background: rgba(14,165,233,.15); color: var(--accent); border: 1px solid rgba(14,165,233,.3); }
+  .badge-green { background: rgba(34,197,94,.15); color: var(--green); border: 1px solid rgba(34,197,94,.3); }
+  .badge-amber { background: rgba(245,158,11,.15); color: var(--amber); border: 1px solid rgba(245,158,11,.3); }
+  .badge-red { background: rgba(239,68,68,.15); color: var(--red); border: 1px solid rgba(239,68,68,.3); }
+  .badge-purple { background: rgba(139,92,246,.15); color: var(--purple); border: 1px solid rgba(139,92,246,.3); }
+  .badge-gray { background: rgba(100,116,139,.15); color: var(--muted); border: 1px solid rgba(100,116,139,.3); }
+
+  /* Tables */
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; font-size: 13px; }
+  th { background: var(--surface-2); padding: 8px 12px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; }
+  td { padding: 8px 12px; border-bottom: 1px solid var(--border); color: #cbd5e1; vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: rgba(255,255,255,.02); }
+
+  /* Code blocks */
+  pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow-x: auto; font-size: 12px; font-family: 'Cascadia Code', 'Fira Code', monospace; line-height: 1.6; margin: 12px 0 20px; color: #e2e8f0; }
+  pre .kw { color: #f97316; }
+  pre .fn { color: #38bdf8; }
+  pre .str { color: #86efac; }
+  pre .cmt { color: #64748b; font-style: italic; }
+  pre .num { color: #a78bfa; }
+
+  /* Flow diagram */
+  .flow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0 20px; }
+  .flow-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; }
+  .flow-box.blue { border-color: var(--accent); color: var(--accent); background: rgba(14,165,233,.1); }
+  .flow-box.green { border-color: var(--green); color: var(--green); background: rgba(34,197,94,.1); }
+  .flow-box.amber { border-color: var(--amber); color: var(--amber); background: rgba(245,158,11,.1); }
+  .flow-box.purple { border-color: var(--purple); color: var(--purple); background: rgba(139,92,246,.1); }
+  .flow-arrow { color: var(--muted); font-size: 16px; }
+
+  /* Callouts */
+  .callout { border-left: 3px solid; border-radius: 0 8px 8px 0; padding: 12px 16px; margin: 12px 0 20px; font-size: 13px; }
+  .callout-blue { border-color: var(--accent); background: rgba(14,165,233,.08); color: #bae6fd; }
+  .callout-amber { border-color: var(--amber); background: rgba(245,158,11,.08); color: #fde68a; }
+  .callout-green { border-color: var(--green); background: rgba(34,197,94,.08); color: #bbf7d0; }
+  .callout-red { border-color: var(--red); background: rgba(239,68,68,.08); color: #fecaca; }
+
+  /* Function list */
+  .fn-list { list-style: none; margin: 0 0 20px; }
+  .fn-list li { padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: baseline; gap: 10px; }
+  .fn-list li:last-child { border-bottom: none; }
+  .fn-list .fn-name { font-family: 'Cascadia Code', monospace; font-size: 12px; color: #38bdf8; min-width: 260px; flex-shrink: 0; }
+  .fn-list .fn-desc { color: var(--muted); font-size: 12px; }
+  .fn-list .fn-perm { margin-left: auto; flex-shrink: 0; }
+
+  /* Columns */
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+
+  .section-tag { display: inline-block; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .7px; color: var(--accent); background: rgba(14,165,233,.12); padding: 2px 8px; border-radius: 4px; margin-bottom: 6px; }
+
+  hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+</style>
+</head>
+<body>
+<div class="layout">
+
+<!-- ─── NAV ─────────────────────────────────────────────── -->
+<nav>
+  <div class="logo">
+    <h2>FlowFactory v2</h2>
+    <p>Documentation technique</p>
+  </div>
+  <div class="nav-section">Vue d'ensemble</div>
+  <a href="#intro">Introduction</a>
+  <a href="#archi">Architecture</a>
+  <a href="#sheets">Données (Sheets)</a>
+
+  <div class="nav-section">Backend (GAS)</div>
+  <a href="#auth">Auth.gs</a>
+  <a href="#dataservice">DataService.gs</a>
+  <a href="#planningservice">PlanningService.gs</a>
+  <a href="#kpiservice">KpiService.gs</a>
+  <a href="#codejs">Code.gs</a>
+
+  <div class="nav-section">Frontend (SPA)</div>
+  <a href="#spa">Architecture SPA</a>
+  <a href="#appstate">App.state & App.call()</a>
+  <a href="#pages">Pages</a>
+  <a href="#gantt">Gantt prévisionnel</a>
+
+  <div class="nav-section">Flux & règles métier</div>
+  <a href="#permissions">Permissions</a>
+  <a href="#cycle-vie">Cycle de vie MSN</a>
+  <a href="#cascade">Cascade prévisionnel</a>
+  <a href="#import">Import PPR / PPA</a>
+  <a href="#deploy">Déploiement</a>
+</nav>
+
+<!-- ─── MAIN ─────────────────────────────────────────────── -->
+<main>
+
+<!-- INTRO -->
+<section id="intro">
+  <div class="section-tag">Vue d'ensemble</div>
+  <h1>FlowFactory v2</h1>
+  <p>Application web de pilotage de production industrielle pour <strong>Airbus Atlantic — site de Méaulte</strong>. Développée en Google Apps Script (GAS), sans framework JS, sans base de données externe.</p>
+
+  <div class="callout callout-blue">
+    <strong>Principe fondamental :</strong> Google Sheets est la source de vérité unique. L'interface lit et écrit dans Sheets comme un Power BI interactif. Pas de localStorage, pas de base SQL, pas d'état côté client persistant.
+  </div>
+
+  <div class="card-grid">
+    <div class="card">
+      <h4>Contexte métier</h4>
+      <p><strong>MSN</strong> = Numéro de série avion (700–710)<br>
+      <strong>EC</strong> = Ensemble de Construction (PAV, FBB, LA…)<br>
+      <strong>Station</strong> = Poste de travail dans un EC<br>
+      <strong>Bâti</strong> = Poste physique dans une station<br>
+      <strong>ETP</strong> = Équivalent Temps Plein (effectifs)</p>
+    </div>
+    <div class="card">
+      <h4>Planification</h4>
+      <p><strong>PPR</strong> = Plan Prévisionnel de Référence (contrat baseline)<br>
+      <strong>PPA</strong> = Plan Prévisionnel Actualisé (mis à jour)<br>
+      <strong>Réel</strong> = dates saisies à la clôture d'une station<br>
+      <strong>Prévisionnel</strong> = calculé en cascade par l'app</p>
+    </div>
+    <div class="card">
+      <h4>Deux lignes de production</h4>
+      <p><strong>T11 (u1)</strong> — MSN 700–705 — cycle 127 jours ouvrés<br>
+      <strong>Barque (u2)</strong> — MSN 706–710 — cycle 84 jours ouvrés<br>
+      Takt time : ~21 j ouvrés (T11) / ~17 j ouvrés (Barque)</p>
+    </div>
+    <div class="card">
+      <h4>Stack technique</h4>
+      <p><strong>Backend :</strong> Google Apps Script (.gs)<br>
+      <strong>Frontend :</strong> HTML/CSS/JS vanilla dans GAS HtmlService<br>
+      <strong>Données :</strong> Google Sheets (16 feuilles)<br>
+      <strong>Déploiement :</strong> clasp + deploy.sh</p>
+    </div>
+  </div>
+</section>
+
+<hr>
+
+<!-- ARCHI -->
+<section id="archi">
+  <h2>Architecture</h2>
+
+  <h3>Vue globale</h3>
+  <div class="flow">
+    <div class="flow-box blue">Navigateur</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box">HTTPS GET</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box amber">Apps Script</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box">doGet()</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box green">index.html (SPA)</div>
+  </div>
+  <div class="flow">
+    <div class="flow-box blue">SPA (JS)</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box">google.script.run</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box amber">Fonction .gs</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box green">Google Sheets</div>
+  </div>
+
+  <div class="callout callout-amber">
+    <strong>Important :</strong> <code>google.script.run</code> est asynchrone et ne peut appeler que des fonctions exposées globalement dans les fichiers .gs. Chaque appel est limité à ~30s d'exécution GAS.
+  </div>
+
+  <h3>Fichiers backend (.gs)</h3>
+  <table>
+    <tr><th>Fichier</th><th>Rôle</th></tr>
+    <tr><td><code>Code.gs</code></td><td>Point d'entrée HTTP (<code>doGet</code>), bootstrap (<code>getAppConfig</code>), agrégateur dashboard (<code>getDashboardData</code>)</td></tr>
+    <tr><td><code>Auth.gs</code></td><td>Authentification, permissions, utilitaires partagés (<code>rowsToObjects</code>, cache, <code>generateId</code>)</td></tr>
+    <tr><td><code>DataService.gs</code></td><td>26 fonctions CRUD pour toutes les feuilles Sheets</td></tr>
+    <tr><td><code>PlanningService.gs</code></td><td>Génération planning optimisé (tri topologique Kahn + contraintes ETP + bâtis)</td></tr>
+    <tr><td><code>KpiService.gs</code></td><td>Calcul des KPIs dashboard et charge vs capacité</td></tr>
+    <tr><td><code>Setup.gs</code></td><td>Création des feuilles Sheets, données de simulation, outils import PPR/PPA</td></tr>
+  </table>
+
+  <h3>Fichiers frontend (.html)</h3>
+  <table>
+    <tr><th>Fichier source</th><th>Nom dans dist/</th><th>Rôle</th></tr>
+    <tr><td><code>index.html</code></td><td>index.html</td><td>Shell SPA : sidebar, #page-content, modal, toasts</td></tr>
+    <tr><td><code>css/styles.html</code></td><td>css_styles.html</td><td>Dark theme complet (variables CSS, composants)</td></tr>
+    <tr><td><code>js/app.html</code></td><td>js_app.html</td><td>App.state, App.call(), App.navigate(), utilitaires dates</td></tr>
+    <tr><td><code>js/components.html</code></td><td>js_components.html</td><td>UI.badge(), UI.table(), UI.showModal(), UI.confirm(), UI.icon()</td></tr>
+    <tr><td><code>js/page-dashboard.html</code></td><td>js_page-dashboard.html</td><td>KPIs, avancement MSN, alertes livraison, tendance</td></tr>
+    <tr><td><code>js/page-gantt.html</code></td><td>js_page-gantt.html</td><td>Gantt interactif — PPR / réel / prévisionnel cascade</td></tr>
+    <tr><td><code>js/page-planning.html</code></td><td>js_page-planning.html</td><td>Liste MSN + fiche station par station</td></tr>
+    <tr><td><code>js/page-stations.html</code></td><td>js_page-stations.html</td><td>Liste ECs/stations + flux SVG par EC</td></tr>
+    <tr><td><code>js/page-etp.html</code></td><td>js_page-etp.html</td><td>Grille ETP éditable + charge vs capacité</td></tr>
+    <tr><td><code>js/page-incidents.html</code></td><td>js_page-incidents.html</td><td>Déclaration et suivi incidents</td></tr>
+    <tr><td><code>js/page-ts.html</code></td><td>js_page-ts.html</td><td>Travaux Supplémentaires — liste filtrée, formulaire, clôture</td></tr>
+    <tr><td><code>js/page-queue.html</code></td><td>js_page-queue.html</td><td>File d'attente par station — charge à venir, horizon configurable</td></tr>
+    <tr><td><code>js/page-effectifs.html</code></td><td>js_page-effectifs.html</td><td>Effectifs réels — tableau éditable avec présence par mois et quart rotatif</td></tr>
+    <tr><td><code>js/page-capacite.html</code></td><td>js_page-capacite.html</td><td>Capacité & Congés — fermetures de bâtis, congés collectifs</td></tr>
+    <tr><td><code>js/page-equipe.html</code></td><td>js_page-equipe.html</td><td>Équipe & Affectations — liste des affectations, modal nouvelle affectation</td></tr>
+    <tr><td><code>js/page-pilotage.html</code></td><td>js_page-pilotage.html</td><td>Tour de contrôle production — vue opérationnelle temps réel (MSN × station active)</td></tr>
+    <tr><td><code>js/page-production.html</code></td><td>js_page-production.html</td><td><strong>Wrapper</strong> onglets : Gantt | Planning MSN | File d'attente</td></tr>
+    <tr><td><code>js/page-alertes.html</code></td><td>js_page-alertes.html</td><td><strong>Wrapper</strong> onglets : Incidents | Travaux Suppl.</td></tr>
+    <tr><td><code>js/page-rh.html</code></td><td>js_page-rh.html</td><td><strong>Wrapper</strong> onglets : Équipe & Affectations | Effectifs réels | ETP/Charge | Capacité & Congés</td></tr>
+    <tr><td><code>js/page-admin.html</code></td><td>js_page-admin.html</td><td>Rôles, utilisateurs, configuration site</td></tr>
+  </table>
+
+  <h3>Pipeline de build</h3>
+  <p>Le dossier <code>dist/</code> est ce qui est réellement poussé vers Apps Script. Le script <code>deploy.sh</code> :</p>
+  <ol style="padding-left:20px;color:#cbd5e1;margin-bottom:16px;">
+    <li style="margin-bottom:6px;">Nettoie <code>dist/</code></li>
+    <li style="margin-bottom:6px;">Copie les <code>.gs</code> et <code>appsscript.json</code></li>
+    <li style="margin-bottom:6px;">Aplatit les chemins <code>css/</code> et <code>js/</code> → fichiers GAS (<code>css_styles.html</code>, <code>js_page-gantt.html</code>…)</li>
+    <li style="margin-bottom:6px;">Lance <code>clasp push</code></li>
+    <li>Puis <code>clasp deploy --deploymentId [ID_PROD]</code> pour mettre à jour le déploiement existant</li>
+  </ol>
+</section>
+
+<hr>
+
+<!-- SHEETS -->
+<section id="sheets">
+  <h2>Données — Google Sheets</h2>
+  <p>16 feuilles constituent le modèle de données complet. Voici leur schéma et rôle.</p>
+
+  <h3>Config</h3>
+  <table>
+    <tr><th>Colonne</th><th>Exemple</th><th>Description</th></tr>
+    <tr><td><code>cle</code></td><td>site_nom</td><td>Identifiant de la clé de config</td></tr>
+    <tr><td><code>valeur</code></td><td>Méaulte T11</td><td>Valeur de configuration</td></tr>
+  </table>
+
+  <h3>UAPs (Unités Autonomes de Production)</h3>
+  <table>
+    <tr><th>Colonne</th><th>Exemple</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>u1</td><td>Identifiant UAP</td></tr>
+    <tr><td><code>nom</code></td><td>T11</td><td>Nom affiché</td></tr>
+    <tr><td><code>ordre</code></td><td>1</td><td>Ordre d'affichage</td></tr>
+  </table>
+
+  <h3>ECs (Ensembles de Construction)</h3>
+  <table>
+    <tr><th>Colonne</th><th>Exemple</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>PAV</td><td>Identifiant EC</td></tr>
+    <tr><td><code>nom</code></td><td>Panneau Avant</td><td>Nom affiché</td></tr>
+    <tr><td><code>couleur</code></td><td>#3b82f6</td><td>Couleur hex pour le Gantt</td></tr>
+    <tr><td><code>ordre</code></td><td>1</td><td>Ordre dans la chaîne de production</td></tr>
+    <tr><td><code>uap_id</code></td><td>u1</td><td>UAP d'appartenance</td></tr>
+  </table>
+
+  <h3>Stations</h3>
+  <table>
+    <tr><th>Colonne</th><th>Exemple</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>PA-500</td><td>Identifiant station</td></tr>
+    <tr><td><code>ec_id</code></td><td>PAV</td><td>EC parent</td></tr>
+    <tr><td><code>nb_batis</code></td><td>2</td><td>Nombre de postes physiques parallèles</td></tr>
+    <tr><td><code>mode_fonctionnement</code></td><td>2/8</td><td>Quartes/jour (ex: 2 quartes de 8h)</td></tr>
+    <tr><td><code>nb_pers_max_bati_quart</code></td><td>3</td><td>Personnes max par bâti par quart</td></tr>
+    <tr><td><code>temps_effectif_quart_h</code></td><td>7.5</td><td>Heures effectives par quart</td></tr>
+    <tr><td><code>temps_cycle_h</code></td><td>120</td><td>Heures totales pour traiter un MSN sur cette station</td></tr>
+    <tr><td><code>couleur</code></td><td>#0ea5e9</td><td>Couleur sur le flux SVG</td></tr>
+    <tr><td><code>actif</code></td><td>true</td><td>Station active ou archivée</td></tr>
+    <tr><td><code>jours_travail</code></td><td>lun,mar,mer,jeu,ven</td><td>Jours ouvrés de la station</td></tr>
+  </table>
+
+  <h3>Dependances</h3>
+  <table>
+    <tr><th>Colonne</th><th>Description</th></tr>
+    <tr><td><code>station_id</code></td><td>Station qui dépend</td></tr>
+    <tr><td><code>station_precedente_id</code></td><td>Station qui doit être terminée avant</td></tr>
+  </table>
+  <p>Utilisé pour le tri topologique (algorithme de Kahn) lors de la génération du planning.</p>
+
+  <h3>MSN</h3>
+  <table>
+    <tr><th>Colonne</th><th>Exemple</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>700</td><td>Numéro de série</td></tr>
+    <tr><td><code>date_entree</code></td><td>2025-10-13</td><td>Date d'entrée en production</td></tr>
+    <tr><td><code>date_sortie_finition_prev</code></td><td>2026-04-15</td><td>Date de sortie finition prévue</td></tr>
+    <tr><td><code>date_livraison_prev</code></td><td>2026-05-01</td><td>Date de livraison contractuelle</td></tr>
+    <tr><td><code>priorite</code></td><td>haute</td><td>normal / haute / critique</td></tr>
+    <tr><td><code>statut</code></td><td>en_cours</td><td>en_cours / terminé / en_attente</td></tr>
+    <tr><td><code>commentaire</code></td><td>—</td><td>Notes libres</td></tr>
+    <tr><td><code>uap_id</code></td><td>u1</td><td>UAP (T11 ou Barque)</td></tr>
+    <tr><td><code>compagnie</code></td><td>Air France</td><td>Compagnie cliente</td></tr>
+  </table>
+
+  <h3>Planning — schéma complet (18 colonnes)</h3>
+  <p>Une ligne = un MSN × une station. C'est la table centrale de l'application.</p>
+  <table>
+    <tr><th>Colonne</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>string</td><td>Identifiant unique (generateId)</td></tr>
+    <tr><td><code>msn_id</code></td><td>string</td><td>Référence MSN</td></tr>
+    <tr><td><code>station_id</code></td><td>string</td><td>Référence Station</td></tr>
+    <tr><td><code>date_debut_ppr</code></td><td>YYYY-MM-DD</td><td>Début PPR (baseline contrat)</td></tr>
+    <tr><td><code>heure_debut_ppr</code></td><td>HH:MM</td><td>Heure début PPR</td></tr>
+    <tr><td><code>date_fin_ppr</code></td><td>YYYY-MM-DD</td><td>Fin PPR</td></tr>
+    <tr><td><code>heure_fin_ppr</code></td><td>HH:MM</td><td>Heure fin PPR</td></tr>
+    <tr><td><code>date_debut_ppa</code></td><td>YYYY-MM-DD</td><td>Début PPA (plan actualisé)</td></tr>
+    <tr><td><code>heure_debut_ppa</code></td><td>HH:MM</td><td>Heure début PPA</td></tr>
+    <tr><td><code>date_fin_ppa</code></td><td>YYYY-MM-DD</td><td>Fin PPA</td></tr>
+    <tr><td><code>heure_fin_ppa</code></td><td>HH:MM</td><td>Heure fin PPA</td></tr>
+    <tr><td><code>date_debut_reelle</code></td><td>YYYY-MM-DD</td><td>Début réel (saisi quand station démarre)</td></tr>
+    <tr><td><code>heure_debut_reelle</code></td><td>HH:MM</td><td>Heure début réel</td></tr>
+    <tr><td><code>date_fin_reelle</code></td><td>YYYY-MM-DD</td><td>Fin réelle (saisie à la validation du passage)</td></tr>
+    <tr><td><code>heure_fin_reelle</code></td><td>HH:MM</td><td>Heure fin réelle</td></tr>
+    <tr><td><code>statut</code></td><td>enum</td><td>planifié / en_cours / terminé / bloqué</td></tr>
+    <tr><td><code>valide_par</code></td><td>string</td><td>Email de l'opérateur qui a validé</td></tr>
+    <tr><td><code>notes</code></td><td>string</td><td>Observations libres</td></tr>
+  </table>
+
+  <h3>ETP</h3>
+  <table>
+    <tr><th>Colonne</th><th>Exemple</th><th>Description</th></tr>
+    <tr><td><code>ec_id</code></td><td>PAV</td><td>EC concerné</td></tr>
+    <tr><td><code>mois</code></td><td>2026-01</td><td>Mois au format YYYY-MM</td></tr>
+    <tr><td><code>etp</code></td><td>12.5</td><td>Nombre d'ETP disponibles ce mois</td></tr>
+  </table>
+  <p>Converti en heures disponibles via <code>ETP × 160h/mois</code> pour la contrainte capacité.</p>
+
+  <h3>Calendrier</h3>
+  <p>Jours fériés et fermetures exceptionnelles. Consommé par <code>addWorkingDays()</code> via <code>_getClosedDays()</code>.</p>
+  <table>
+    <tr><th>Colonne</th><th>Description</th></tr>
+    <tr><td><code>date</code></td><td>Date du jour fermé (YYYY-MM-DD)</td></tr>
+    <tr><td><code>type</code></td><td>ferie / fermeture</td></tr>
+    <tr><td><code>description</code></td><td>Libellé (ex: "Toussaint")</td></tr>
+  </table>
+
+  <h3>Incidents</h3>
+  <table>
+    <tr><th>Colonne</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>Identifiant</td></tr>
+    <tr><td><code>date</code></td><td>Date de l'incident</td></tr>
+    <tr><td><code>msn_id</code></td><td>MSN concerné</td></tr>
+    <tr><td><code>station_id</code></td><td>Station concernée</td></tr>
+    <tr><td><code>description</code></td><td>Texte libre</td></tr>
+    <tr><td><code>impact_h</code></td><td>Impact en heures sur le temps de cycle</td></tr>
+    <tr><td><code>statut</code></td><td>ouvert / en_cours / résolu</td></tr>
+    <tr><td><code>priorite</code></td><td>basse / moyenne / haute / critique</td></tr>
+    <tr><td><code>cree_par</code></td><td>Email de l'auteur</td></tr>
+  </table>
+
+  <h3>TS (Travaux Supplémentaires)</h3>
+  <p>Feuille séparée des incidents. Les TS ouverts contribuent à <code>impact_h_ts</code> dans <code>getPlanning()</code>.</p>
+  <table>
+    <tr><th>Colonne</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>Identifiant</td></tr>
+    <tr><td><code>date</code></td><td>Date du TS</td></tr>
+    <tr><td><code>msn_id</code></td><td>MSN concerné</td></tr>
+    <tr><td><code>station_id</code></td><td>Station concernée</td></tr>
+    <tr><td><code>description</code></td><td>Texte libre</td></tr>
+    <tr><td><code>type</code></td><td>Type de travaux</td></tr>
+    <tr><td><code>impact_h</code></td><td>Impact en heures sur le temps de cycle</td></tr>
+    <tr><td><code>statut</code></td><td>ouvert / en_cours / termine</td></tr>
+    <tr><td><code>priorite</code></td><td>basse / moyenne / haute / critique</td></tr>
+    <tr><td><code>cree_par</code></td><td>Email de l'auteur</td></tr>
+  </table>
+
+  <h3>Effectifs</h3>
+  <p>Employés individuels avec disponibilité mensuelle. Utilisé pour le calcul ETP réel.</p>
+  <table>
+    <tr><th>Colonne</th><th>Description</th></tr>
+    <tr><td><code>id / nom / prenom</code></td><td>Identité</td></tr>
+    <tr><td><code>taux_dispo</code></td><td>Taux de disponibilité (0–1)</td></tr>
+    <tr><td><code>ec_id</code></td><td>EC d'appartenance</td></tr>
+    <tr><td><code>reap / tuteur / type / quart</code></td><td>Attributs RH</td></tr>
+    <tr><td><code>2025-12 … 2027-01</code></td><td>Colonnes dynamiques : présence par mois (0/1)</td></tr>
+  </table>
+
+  <h3>FermeturesBatis</h3>
+  <p>Périodes de fermeture planifiée de bâtis (maintenance, congés d'atelier). Consommé par PlanningService.</p>
+  <table>
+    <tr><th>Colonne</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>Identifiant</td></tr>
+    <tr><td><code>station_id</code></td><td>Station concernée</td></tr>
+    <tr><td><code>date_debut / date_fin</code></td><td>Période de fermeture</td></tr>
+    <tr><td><code>nb_batis_actifs</code></td><td>Nombre de bâtis disponibles pendant cette période</td></tr>
+    <tr><td><code>notes</code></td><td>Motif</td></tr>
+  </table>
+
+  <h3>Conges</h3>
+  <p>Congés collectifs par EC. Réduit la capacité ETP disponible sur la période.</p>
+  <table>
+    <tr><th>Colonne</th><th>Description</th></tr>
+    <tr><td><code>id</code></td><td>Identifiant</td></tr>
+    <tr><td><code>ec_id</code></td><td>EC concerné</td></tr>
+    <tr><td><code>date_debut / date_fin</code></td><td>Période</td></tr>
+    <tr><td><code>nb_personnes / personnes_ids</code></td><td>Périmètre RH</td></tr>
+    <tr><td><code>type / motif</code></td><td>CP, RTT, formation…</td></tr>
+  </table>
+
+  <h3>Roles &amp; Utilisateurs</h3>
+  <div class="two-col">
+    <div>
+      <h4>Roles</h4>
+      <table>
+        <tr><th>Colonne</th><th>Description</th></tr>
+        <tr><td><code>id</code></td><td>Identifiant du rôle</td></tr>
+        <tr><td><code>nom</code></td><td>Directeur, Chef d'atelier…</td></tr>
+        <tr><td><code>permissions</code></td><td>JSON Array de permissions</td></tr>
+      </table>
+    </div>
+    <div>
+      <h4>Utilisateurs</h4>
+      <table>
+        <tr><th>Colonne</th><th>Description</th></tr>
+        <tr><td><code>email</code></td><td>Email Google (clé de lookup)</td></tr>
+        <tr><td><code>role_id</code></td><td>Référence vers Roles</td></tr>
+        <tr><td><code>ecs_assignes</code></td><td>"tous" ou JSON Array d'EC ids</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<hr>
+
+<!-- AUTH.GS -->
+<section id="auth">
+  <h2>Auth.gs — Authentification &amp; utilitaires</h2>
+
+  <h3>Fonctions d'authentification</h3>
+  <ul class="fn-list">
+    <li>
+      <span class="fn-name">getSpreadsheet()</span>
+      <span class="fn-desc">Retourne le Spreadsheet lié. Cache en mémoire runtime (_ssCache). Si pas d'ID enregistré dans ScriptProperties, crée un nouveau Spreadsheet.</span>
+    </li>
+    <li>
+      <span class="fn-name">getCurrentUser()</span>
+      <span class="fn-desc">Retourne l'email Google de l'utilisateur actif via Session.getActiveUser().</span>
+    </li>
+    <li>
+      <span class="fn-name">getUserWithRole()</span>
+      <span class="fn-desc">Lit les feuilles Utilisateurs + Roles et retourne <code>{email, role_id, role_nom, permissions[], ecs_assignes}</code>.</span>
+    </li>
+    <li>
+      <span class="fn-name">hasPermission(perm)</span>
+      <span class="fn-desc">Retourne true si l'utilisateur courant possède la permission <code>perm</code>.</span>
+    </li>
+    <li>
+      <span class="fn-name">requirePermission(perm)</span>
+      <span class="fn-desc">Lève une Error si la permission est absente. À appeler en tête de chaque fonction CRUD.</span>
+      <span class="fn-perm"><span class="badge badge-red">sécurité</span></span>
+    </li>
+    <li>
+      <span class="fn-name">bootstrapAdmin(email)</span>
+      <span class="fn-desc">Si la feuille Utilisateurs est vide, inscrit l'email comme Directeur. Appelé à chaque getAppConfig() — idempotent.</span>
+    </li>
+  </ul>
+
+  <h3>Utilitaires partagés (utilisés par tous les .gs)</h3>
+  <ul class="fn-list">
+    <li>
+      <span class="fn-name">rowsToObjects(sheet)</span>
+      <span class="fn-desc">Convertit une feuille Sheets (getValues) en tableau d'objets JS. Ligne 1 = headers. Dates Google → ISO string. Lignes vides ignorées.</span>
+    </li>
+    <li>
+      <span class="fn-name">findRowIndex(sheet, colIdx, val)</span>
+      <span class="fn-desc">Trouve le numéro de ligne 1-based d'une valeur dans une colonne. Retourne -1 si absent.</span>
+    </li>
+    <li>
+      <span class="fn-name">generateId()</span>
+      <span class="fn-desc">Génère un ID unique : <code>Date.now().toString(36) + random</code>.</span>
+    </li>
+    <li>
+      <span class="fn-name">_getRawSheet(name)</span>
+      <span class="fn-desc">Lit une feuille avec mise en cache GAS (CacheService). TTL : 2 min pour données transactionnelles, 10 min pour référentiels.</span>
+    </li>
+    <li>
+      <span class="fn-name">_cacheGet / _cachePut / _cacheRemove</span>
+      <span class="fn-desc">Wrappers du CacheService.getScriptCache(). Sérialise/désérialise JSON. Ignore si payload &gt; 90 KB.</span>
+    </li>
+    <li>
+      <span class="fn-name">toISODate(val)</span>
+      <span class="fn-desc">Convertit n'importe quelle valeur (Date ou string) en chaîne YYYY-MM-DD.</span>
+    </li>
+  </ul>
+
+  <div class="callout callout-amber">
+    <strong>TTL Cache par feuille :</strong> Planning 2 min · MSN 2 min · Incidents 2 min · Stations 10 min · ECs 10 min · Config 10 min · ETP 5 min · UAPs 10 min. Invalidé manuellement après chaque écriture via <code>_cacheRemove(['raw_NomFeuille'])</code>.
+  </div>
+</section>
+
+<hr>
+
+<!-- DATASERVICE -->
+<section id="dataservice">
+  <h2>DataService.gs — CRUD complet</h2>
+  <p>26 fonctions couvrant l'ensemble des opérations sur les 10 feuilles. Pattern uniforme : lecture batch, cache, permission check, écriture.</p>
+
+  <h3>Pattern CRUD type</h3>
+  <pre><span class="kw">function</span> <span class="fn">saveMSN</span>(data) {
+  <span class="fn">requirePermission</span>(<span class="str">'editer_planning'</span>); <span class="cmt">// 1. Vérifier permission</span>
+  <span class="kw">var</span> sheet = getSpreadsheet().getSheetByName(<span class="str">'MSN'</span>);
+  <span class="kw">if</span> (data.id) {
+    <span class="kw">var</span> rowNum = <span class="fn">findRowIndex</span>(sheet, <span class="num">0</span>, data.id); <span class="cmt">// 2. Trouver la ligne</span>
+    sheet.getRange(rowNum, <span class="num">1</span>, <span class="num">1</span>, row.length).setValues([row]); <span class="cmt">// 3. Écrire en batch</span>
+  } <span class="kw">else</span> {
+    <span class="kw">var</span> newId = <span class="fn">generateId</span>();
+    sheet.appendRow(row);
+  }
+  <span class="fn">_cacheRemove</span>([<span class="str">'raw_MSN'</span>, <span class="str">'raw_Planning'</span>]); <span class="cmt">// 4. Invalider le cache</span>
+  <span class="kw">return</span> { success: <span class="kw">true</span>, id: newId };
+}</pre>
+
+  <h3>Fonctions Config</h3>
+  <ul class="fn-list">
+    <li><span class="fn-name">getConfig()</span><span class="fn-desc">Retourne un objet {clé: valeur} depuis la feuille Config.</span></li>
+    <li><span class="fn-name">saveConfig(obj)</span><span class="fn-desc">Upsert sur chaque clé de l'objet. <span class="badge badge-amber">configurer_site</span></span></li>
+  </ul>
+
+  <h3>Fonctions UAPs &amp; ECs</h3>
+  <ul class="fn-list">
+    <li><span class="fn-name">getUAPs()</span><span class="fn-desc">Liste tous les UAPs.</span></li>
+    <li><span class="fn-name">saveUAP(data) / deleteUAP(id)</span><span class="fn-desc">CRUD UAP. <span class="badge badge-amber">configurer_site</span></span></li>
+    <li><span class="fn-name">getECs()</span><span class="fn-desc">Liste tous les ECs.</span></li>
+    <li><span class="fn-name">saveEC(data) / deleteEC(id)</span><span class="fn-desc">CRUD EC. <span class="badge badge-amber">editer_stations</span></span></li>
+  </ul>
+
+  <h3>Fonctions Stations</h3>
+  <ul class="fn-list">
+    <li><span class="fn-name">getStations()</span><span class="fn-desc">Liste toutes les stations. Normalise <code>mode_fonctionnement</code> si Sheets a sérialisé en date ISO.</span></li>
+    <li><span class="fn-name">saveStation(data) / deleteStation(id)</span><span class="fn-desc">CRUD station. <span class="badge badge-amber">editer_stations</span></span></li>
+    <li><span class="fn-name">getStationPositions()</span><span class="fn-desc">Positions libres sur le canvas flux SVG. Stockées dans PropertiesService (pas Sheets).</span></li>
+    <li><span class="fn-name">saveStationPosition(data)</span><span class="fn-desc">Sauvegarde {x, y} d'une station sous la clé <code>spos_{id}</code>.</span></li>
+    <li><span class="fn-name">getDependances() / saveDependance() / deleteDependance()</span><span class="fn-desc">CRUD dépendances inter-stations.</span></li>
+  </ul>
+
+  <h3>Fonctions MSN</h3>
+  <ul class="fn-list">
+    <li><span class="fn-name">getMSNList(uapId?)</span><span class="fn-desc">Liste les MSNs avec avancement calculé (% stations terminées) et indicateur de retard.</span></li>
+    <li><span class="fn-name">saveMSN(data) / deleteMSN(id)</span><span class="fn-desc">CRUD MSN. <span class="badge badge-amber">editer_planning</span></span></li>
+  </ul>
+
+  <h3>Fonctions Planning</h3>
+  <div class="callout callout-blue">
+    <strong>Enrichissement dynamique dans getPlanning() :</strong> les champs <code>impact_h_incidents</code> et <code>impact_h_ts</code> ne sont <strong>pas stockés dans la feuille Planning</strong>. Ils sont calculés à la volée en sommant les impacts des incidents/TS ouverts pour chaque paire MSN×station, puis injectés dans chaque ligne retournée. C'est ainsi que <code>calcFinDate()</code> peut les utiliser.
+  </div>
+  <ul class="fn-list">
+    <li><span class="fn-name">getPlanning(filters)</span><span class="fn-desc">Retourne les lignes filtrées (msn_id, station_id, ec_id, statut, uap_id, station_ids). Enrichit chaque ligne avec <code>impact_h_incidents</code> (feuille Incidents) et <code>impact_h_ts</code> (feuille TS).</span></li>
+    <li><span class="fn-name">savePlanningLine(data)</span><span class="fn-desc">INSERT d'une nouvelle ligne (10 colonnes : id, msn_id, station_id, dates de base, statut, valide_par, notes). <strong>Ne fait pas de mise à jour.</strong> <span class="badge badge-amber">editer_planning</span></span></li>
+    <li><span class="fn-name">updatePlanningLine(data)</span><span class="fn-desc">UPDATE d'une ligne existante identifiée par <code>data.id</code>. Met à jour les 18 colonnes nommément via les headers dynamiques. <span class="badge badge-amber">editer_planning</span></span></li>
+    <li><span class="fn-name">validerPassage(data)</span><span class="fn-desc">Clôture la station courante (date_fin_reelle, statut → terminé, valide_par) <strong>ET ouvre automatiquement les stations suivantes</strong> dont tous les prédécesseurs sont terminés. Retourne la liste des stations ouvertes. <span class="badge badge-purple">valider_passages</span></span></li>
+  </ul>
+
+  <h3>Fonctions ETP, Incidents, Rôles, Utilisateurs</h3>
+  <ul class="fn-list">
+    <li><span class="fn-name">getETP() / saveETP(data)</span><span class="fn-desc">Lecture/écriture de la grille ETP. <code>getETP()</code> calcule d'abord depuis la feuille Effectifs, puis complète avec les surcharges manuelles. <span class="badge badge-amber">editer_etp</span></span></li>
+    <li><span class="fn-name">getIncidents(filters) / saveIncident(data)</span><span class="fn-desc">Lecture et upsert incidents. <strong>Il n'existe pas de deleteIncident</strong> — les incidents sont clôturés par changement de statut. <span class="badge badge-amber">editer_incidents</span></span></li>
+    <li><span class="fn-name">getRoles() / saveRole() / deleteRole()</span><span class="fn-desc">CRUD rôles. <span class="badge badge-red">gerer_roles</span></span></li>
+    <li><span class="fn-name">getUtilisateurs() / saveUtilisateur() / deleteUtilisateur()</span><span class="fn-desc">CRUD utilisateurs. <span class="badge badge-red">gerer_utilisateurs</span></span></li>
+  </ul>
+</section>
+
+<hr>
+
+<!-- PLANNINGSERVICE -->
+<section id="planningservice">
+  <h2>PlanningService.gs — Génération du planning</h2>
+  <p>Calcule les dates PPR de toutes les stations pour un MSN, en tenant compte des dépendances, des ETP disponibles et des bâtis déjà occupés.</p>
+
+  <h3>Algorithme principal — <code>genererPlanningMSNOptimise(args)</code></h3>
+
+  <div class="flow">
+    <div class="flow-box blue">Stations actives</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box amber">Tri topologique (Kahn)</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box purple">Contrainte ETP</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box green">Contrainte bâtis</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box">Écriture Planning</div>
+  </div>
+
+  <h4>Étape 1 — Tri topologique (<code>_topologicalSort</code>)</h4>
+  <p>Algorithme de Kahn sur le graphe des dépendances. Garantit que chaque station est planifiée après ses prérequis. Gère les cycles (log d'avertissement).</p>
+
+  <h4>Étape 2 — Contrainte ETP</h4>
+  <p>Pour chaque station, cherche le premier mois où la capacité disponible <code>(ETP_mois × 160h)</code> moins la charge déjà utilisée est suffisante pour absorber <code>temps_cycle_h × nb_personnes</code>. Si aucune donnée ETP, la contrainte est ignorée.</p>
+
+  <h4>Étape 3 — Contrainte bâtis</h4>
+  <p>Compte le nombre de MSNs déjà planifiés sur cette station pendant la période. Si ce nombre atteint <code>nb_batis</code>, décale d'un jour ouvré jusqu'à trouver un créneau libre.</p>
+
+  <h4>Durée d'une station</h4>
+  <pre><span class="cmt">// mode_fonctionnement = "2/8" → split('/')[0] → 2 quartes
+// Jours ouvrés = ceil(temps_cycle_h / (nb_quartes × temps_effectif_quart_h))</span>
+<span class="kw">var</span> nbQuartes   = parseInt(String(station.mode_fonctionnement || <span class="str">'1'</span>).split(<span class="str">'/'</span>)[<span class="num">0</span>], <span class="num">10</span>) || <span class="num">1</span>;
+<span class="kw">var</span> joursOuvres = Math.ceil(tempsCycle / (nbQuartes * tempsEffectif));
+<span class="cmt">// addWorkingDays tient compte des jours fériés via la feuille Calendrier</span>
+<span class="kw">var</span> dateFin = <span class="fn">addWorkingDays</span>(dateDebut, joursOuvres);</pre>
+
+  <h3>Autres fonctions</h3>
+  <ul class="fn-list">
+    <li><span class="fn-name">genererPlanningMSN(args)</span><span class="fn-desc">Version basique de génération : tri topologique + contrainte bâtis, <strong>sans contrainte ETP</strong>. N'écrase pas les lignes existantes pour ce MSN. <span class="badge badge-amber">editer_planning</span></span></li>
+    <li><span class="fn-name">calculerSuggestionsPlanning(data)</span><span class="fn-desc">Calcule les suggestions sans écrire en Sheets. Retourne <code>{suggestions: []}</code> pour preview UI. <span class="badge badge-amber">editer_planning</span></span></li>
+    <li><span class="fn-name">recalculerDatesFin()</span><span class="fn-desc">Recalcule les dates_fin_ppr de toutes les lignes planifié/en_cours depuis la config station actuelle. Utile après modification du temps_cycle_h. <span class="badge badge-amber">editer_planning</span></span></li>
+    <li><span class="fn-name">addWorkingDays(date, n)</span><span class="fn-desc">Ajoute n jours ouvrés (lun–ven) <strong>en tenant compte des jours fériés</strong> via <code>_getClosedDays()</code> qui lit la feuille <code>Calendrier</code>.</span></li>
+    <li><span class="fn-name">_topologicalSort(stations, dependances)</span><span class="fn-desc">Tri Kahn retournant les stations dans l'ordre d'exécution. Gère les cycles (log d'avertissement).</span></li>
+    <li><span class="fn-name">_calcJoursOuvresStation(station)</span><span class="fn-desc">Calcule la durée en jours ouvrés depuis <code>temps_cycle_h</code>, <code>mode_fonctionnement</code> et <code>temps_effectif_quart_h</code>.</span></li>
+    <li><span class="fn-name">_getClosedDays()</span><span class="fn-desc">Lit la feuille <code>Calendrier</code> et retourne un Set des dates fermées. Résultat mis en cache en mémoire runtime.</span></li>
+  </ul>
+</section>
+
+<hr>
+
+<!-- KPISERVICE -->
+<section id="kpiservice">
+  <h2>KpiService.gs — Indicateurs</h2>
+
+  <h3><code>getKPIs(uapId)</code></h3>
+  <p>Retourne un objet avec tous les indicateurs du dashboard :</p>
+  <table>
+    <tr><th>Propriété</th><th>Calcul</th></tr>
+    <tr><td><code>total_msns</code></td><td>Nombre de MSNs dans cet UAP</td></tr>
+    <tr><td><code>msns_en_cours</code></td><td>MSNs ayant au moins une station en_cours</td></tr>
+    <tr><td><code>msns_en_retard</code></td><td>MSNs avec au moins une station dépassant sa date_fin_ppr</td></tr>
+    <tr><td><code>incidents_ouverts</code></td><td>Incidents statut ouvert ou en_cours</td></tr>
+    <tr><td><code>taux_respect_planning</code></td><td><code>(terminées_dans_les_temps / terminées_total) × 100</code></td></tr>
+    <tr><td><code>avancement_global</code></td><td>Moyenne pondérée des avancements MSN</td></tr>
+    <tr><td><code>avancementParMsn</code></td><td>Array : {id, statut, avancement_pct, retard_j, compagnie}</td></tr>
+    <tr><td><code>alertes_livraison</code></td><td>MSNs dont la fin prévue dépasse la date_livraison_prev</td></tr>
+  </table>
+
+  <h3><code>getChargeVsCapacite(uapId)</code></h3>
+  <p>Retourne mois par mois : <code>charge</code> (somme des heures de cycle planifiées sur ce mois) vs <code>capacite</code> (ETP × 160h). Utilisé pour le graphique barres de la page ETP.</p>
+</section>
+
+<hr>
+
+<!-- CODE.GS -->
+<section id="codejs">
+  <h2>Code.gs — Point d'entrée</h2>
+
+  <h3><code>doGet(e)</code></h3>
+  <p>Seule fonction HTTP. Sert <code>index.html</code> compilé comme SPA via <code>HtmlService.createTemplateFromFile('index')</code>. Le template évalue les balises <code>&lt;?= include('css_styles') ?&gt;</code> qui injectent CSS et JS inline.</p>
+
+  <h3><code>getAppConfig()</code> — Bootstrap unique au chargement</h3>
+  <p>Appelée une seule fois au démarrage du SPA. Retourne en un seul appel :</p>
+  <ul style="padding-left:20px;color:#cbd5e1;margin-bottom:12px;">
+    <li><code>user</code> — email, role, permissions, ecs_assignes</li>
+    <li><code>config</code> — configuration du site</li>
+    <li><code>uaps</code> — liste des UAPs</li>
+    <li><code>ecs</code> — liste des ECs (avec uap_id garanti)</li>
+    <li><code>uap_ecs</code> — mapping {uap_id: [ec_ids]}</li>
+    <li><code>stations</code> — toutes les stations</li>
+    <li><code>dependances</code> — graphe des dépendances</li>
+    <li><code>roles</code> — liste des rôles</li>
+  </ul>
+  <p>Exécute aussi les migrations idempotentes (clé ScriptProperty <code>mig_v2_52</code>) et le <code>bootstrapAdmin</code>.</p>
+
+  <h3><code>getDashboardData(uapId)</code></h3>
+  <p>Agrège en un seul appel : <code>getKPIs</code> + <code>getChargeVsCapacite</code> + <code>getPlanning</code> + <code>getIncidents</code>. Réduit 4 round-trips à 1.</p>
+</section>
+
+<hr>
+
+<!-- SPA -->
+<section id="spa">
+  <h2>Frontend — Architecture SPA</h2>
+
+  <h3>Structure de <code>index.html</code></h3>
+  <pre><span class="cmt">&lt;!-- Squelette --&gt;</span>
+&lt;div id=<span class="str">"app"</span>&gt;
+  &lt;aside id=<span class="str">"sidebar"</span>&gt;...&lt;/aside&gt;        <span class="cmt">&lt;!-- Navigation UAP + pages --&gt;</span>
+  &lt;main id=<span class="str">"page-content"</span>&gt;...&lt;/main&gt;  <span class="cmt">&lt;!-- Contenu de la page active --&gt;</span>
+&lt;/div&gt;
+&lt;div id=<span class="str">"modal-overlay"</span>&gt;...&lt;/div&gt;    <span class="cmt">&lt;!-- Modal global unique --&gt;</span>
+&lt;div id=<span class="str">"toast-container"</span>&gt;...&lt;/div&gt; <span class="cmt">&lt;!-- Toasts/notifications --&gt;</span></pre>
+
+  <p>Le template <code>index.html</code> utilise la syntaxe GAS pour inclure les fichiers inline :</p>
+  <pre>&lt;?= include(<span class="str">'css_styles'</span>) ?&gt;
+&lt;?= include(<span class="str">'js_app'</span>) ?&gt;
+&lt;?= include(<span class="str">'js_page-gantt'</span>) ?&gt;
+<span class="cmt">&lt;!-- ...tous les modules... --&gt;</span></pre>
+
+  <h3>Cycle de vie au chargement</h3>
+  <div class="flow">
+    <div class="flow-box">DOMContentLoaded</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box blue">App.init()</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box amber">getAppConfig (GAS)</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box green">App.state rempli</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box">App.navigate('dashboard')</div>
+  </div>
+</section>
+
+<hr>
+
+<!-- APP STATE -->
+<section id="appstate">
+  <h2>App.state &amp; App.call()</h2>
+
+  <h3><code>App.state</code> — état global partagé</h3>
+  <p>Objet global alimenté une fois par <code>getAppConfig()</code> et jamais réécrit localement.</p>
+  <table>
+    <tr><th>Propriété</th><th>Contenu</th></tr>
+    <tr><td><code>App.state.user</code></td><td>{email, role_nom, permissions[], ecs_assignes}</td></tr>
+    <tr><td><code>App.state.config</code></td><td>{site_nom, …} objet clé/valeur</td></tr>
+    <tr><td><code>App.state.ecs</code></td><td>Array de tous les ECs</td></tr>
+    <tr><td><code>App.state.stations</code></td><td>Array de toutes les stations</td></tr>
+    <tr><td><code>App.state.dependances</code></td><td>Array des dépendances</td></tr>
+    <tr><td><code>App.state.uaps</code></td><td>Array des UAPs</td></tr>
+    <tr><td><code>App.state.roles</code></td><td>Array des rôles</td></tr>
+  </table>
+
+  <h3><code>App.call(fnName, args, onSuccess, onError)</code></h3>
+  <p>Wrapper autour de <code>google.script.run</code> pour tous les appels backend :</p>
+  <pre>App.call(<span class="str">'getPlanning'</span>, { uap_id: <span class="str">'u1'</span> },
+  <span class="kw">function</span>(data) { <span class="cmt">/* succès */</span> },
+  <span class="kw">function</span>(err)  { App.toast(err.message, <span class="str">'error'</span>); }
+);
+
+<span class="cmt">// Équivalent à :</span>
+google.script.run
+  .withSuccessHandler(onSuccess)
+  .withFailureHandler(onError)
+  .getPlanning({ uap_id: <span class="str">'u1'</span> });</pre>
+
+  <h3>Autres fonctions globales App</h3>
+  <ul class="fn-list">
+    <li><span class="fn-name">App.navigate(page)</span><span class="fn-desc">Change la page active. Injecte le HTML de la page dans #page-content et appelle sa fonction render().</span></li>
+    <li><span class="fn-name">App.toast(msg, type)</span><span class="fn-desc">Affiche une notification (success / error / warning / info). Auto-disparaît après 4s.</span></li>
+    <li><span class="fn-name">App.formatDate(isoStr)</span><span class="fn-desc">Formate YYYY-MM-DD en DD/MM/YYYY ou retourne "—" si vide.</span></li>
+    <li><span class="fn-name">App.activeUap</span><span class="fn-desc">UAP actuellement sélectionné dans la sidebar. null = tous UAPs.</span></li>
+    <li><span class="fn-name">App.getActiveUapEcIds()</span><span class="fn-desc">Retourne la liste des EC ids de l'UAP actif.</span></li>
+  </ul>
+</section>
+
+<hr>
+
+<!-- PAGES -->
+<section id="pages">
+  <h2>Pages — Modules frontend</h2>
+  <p>Chaque page est un IIFE (module immédiat) exposant une fonction <code>render(container)</code>.</p>
+
+  <div class="callout callout-blue">
+    <strong>Architecture de navigation :</strong> la sidebar est structurée en entrées simples et en <strong>groupes</strong>. Les groupes (Production, Alertes, RH) utilisent un module <em>wrapper</em> qui affiche une barre d'onglets et délègue le rendu au sous-module correspondant.
+  </div>
+
+  <h3>Dashboard (<code>PageDashboard</code>)</h3>
+  <p>Appel unique <code>getDashboardData(uapId)</code> → reçoit KPIs + planning + incidents. Compose :</p>
+  <ul style="padding-left:20px;color:#cbd5e1;margin-bottom:12px;">
+    <li><strong>4 KPI cards</strong> : MSNs en cours, en retard, incidents ouverts, taux de respect</li>
+    <li><strong>Barres d'avancement MSN</strong> avec badge retard/avance</li>
+    <li><strong>Alertes livraison</strong> : MSNs dont fin prévue &gt; date_livraison_prev</li>
+    <li><strong>Tendance</strong> : ratio stations terminées dans les temps vs en retard</li>
+    <li><strong>Charge vs capacité</strong> : graphe barres mensuelles</li>
+  </ul>
+
+  <h3>Tour de contrôle (<code>PagePilotage</code>) <span class="badge badge-blue">voir_pilotage</span></h3>
+  <p>Vue opérationnelle temps réel. Charge 4 sources en parallèle : MSNs, Planning, Effectifs, Affectations. Pour chaque station active aujourd'hui, affiche :</p>
+  <ul style="padding-left:20px;color:#cbd5e1;margin-bottom:12px;">
+    <li>MSN en cours sur cette station, retard vs PPR</li>
+    <li>Heures d'affectation actives aujourd'hui (<code>hAffAujourd</code>)</li>
+    <li>Personnes affectées avec leur quart courant</li>
+  </ul>
+
+  <h3>Production / MSN (<code>PageProduction</code>) — Wrapper</h3>
+  <p>Barre d'onglets délégant vers trois sous-modules selon les permissions :</p>
+  <table>
+    <tr><th>Onglet</th><th>Module</th><th>Permission</th><th>Description</th></tr>
+    <tr><td>Gantt</td><td><code>PageGantt</code></td><td><span class="badge badge-blue">voir_gantt</span></td><td>Voir section dédiée ci-dessous.</td></tr>
+    <tr><td>Planning MSN</td><td><code>PagePlanning</code></td><td><span class="badge badge-blue">voir_planning</span></td><td>Liste des MSNs. Clic sur un MSN → fiche station par station avec formulaires de saisie dates réelles.</td></tr>
+    <tr><td>File d'attente</td><td><code>PageQueue</code></td><td><span class="badge badge-blue">voir_queue</span></td><td>Charge à venir par station sur un horizon configurable (7/14/21/30 j). Vue opérationnelle pour anticiper les pics.</td></tr>
+  </table>
+
+  <h3>Alertes &amp; TS (<code>PageAlertes</code>) — Wrapper</h3>
+  <p>Barre d'onglets délégant vers :</p>
+  <table>
+    <tr><th>Onglet</th><th>Module</th><th>Permission</th><th>Description</th></tr>
+    <tr><td>Incidents</td><td><code>PageIncidents</code></td><td><span class="badge badge-blue">voir_incidents</span></td><td>Tableau des incidents filtrés, formulaire de déclaration avec impact en heures. Les incidents impactent <code>calcFinDate()</code> dans le Gantt. <span class="badge badge-amber">editer_incidents</span></td></tr>
+    <tr><td>Travaux Suppl.</td><td><code>PageTS</code></td><td><span class="badge badge-blue">voir_ts</span></td><td>Travaux Supplémentaires (modifications, réparations, inspections). Séparés des incidents. Les TS ouverts contribuent à <code>impact_h_ts</code> dans <code>getPlanning()</code>. <span class="badge badge-amber">editer_incidents</span></td></tr>
+  </table>
+
+  <h3>Équipe &amp; Effectif (<code>PageRH</code>) — Wrapper</h3>
+  <p>Barre d'onglets délégant vers :</p>
+  <table>
+    <tr><th>Onglet</th><th>Module</th><th>Permission</th><th>Description</th></tr>
+    <tr><td>Équipe &amp; Affectations</td><td><code>PageEquipe</code></td><td><span class="badge badge-blue">voir_equipe</span></td><td>Liste des affectations actives. Modal pour créer/modifier une affectation (personne → MSN + station, période, heures/jour).</td></tr>
+    <tr><td>Effectifs réels</td><td><code>PageEffectifs</code></td><td><span class="badge badge-blue">voir_etp</span></td><td>Tableau éditable des présences mensuelles par personne. Colonnes dynamiques YYYY-MM. Gère le quart rotatif hebdomadaire (Matin ↔ Après-midi, référence semaine ISO 12/2026).</td></tr>
+    <tr><td>ETP / Charge</td><td><code>PageETP</code></td><td><span class="badge badge-blue">voir_etp</span></td><td>Grille ETP éditable : colonnes = mois, lignes = ECs. Graphe charge vs capacité par mois. <span class="badge badge-amber">editer_etp</span></td></tr>
+    <tr><td>Capacité &amp; Congés</td><td><code>PageCapacite</code></td><td><span class="badge badge-blue">voir_etp</span></td><td>Gestion des fermetures de bâtis (maintenance, congés d'atelier) et des congés collectifs par EC. Impacte la capacité disponible dans PlanningService.</td></tr>
+  </table>
+
+  <h3>Stations (<code>PageStations</code>)</h3>
+  <p>Deux onglets :</p>
+  <ul style="padding-left:20px;color:#cbd5e1;margin-bottom:12px;">
+    <li><strong>Liste</strong> : tableau des ECs et stations avec paramètres</li>
+    <li><strong>Flux</strong> : canvas SVG interactif représentant le flux de production. Nœuds = stations, arêtes = dépendances. Drag &amp; drop pour repositionner.</li>
+  </ul>
+
+  <h3>ETP (<code>PageEtp</code>)</h3>
+  <p>Grille éditable : colonnes = mois, lignes = ECs. Chaque cellule = nombre d'ETP. En dessous : graphe charge vs capacité par mois. <span class="badge badge-amber">editer_etp</span></p>
+
+  <h3>Incidents (<code>PageIncidents</code>)</h3>
+  <p>Tableau des incidents avec filtres (statut, priorité, MSN). Formulaire de déclaration avec impact en heures. Les incidents avec <code>impact_h</code> sont repris par <code>calcFinDate()</code> dans le Gantt.</p>
+
+  <h3>Admin (<code>PageAdmin</code>)</h3>
+  <p>Trois onglets : Rôles (matrice permissions), Utilisateurs (email + rôle + ECs assignés), Configuration site. <span class="badge badge-red">gerer_roles / gerer_utilisateurs / configurer_site</span></p>
+</section>
+
+<hr>
+
+<!-- GANTT -->
+<section id="gantt">
+  <h2>Gantt — Logique complète</h2>
+
+  <h3>Variables de module</h3>
+  <pre><span class="kw">var</span> _planning  = [];  <span class="cmt">// lignes Planning chargées</span>
+<span class="kw">var</span> _incidents = [];  <span class="cmt">// incidents (pour les dots rouges)</span>
+<span class="kw">var</span> _msnList   = [];  <span class="cmt">// MSNs avec dates livraison</span>
+<span class="kw">var</span> _predMap   = {};  <span class="cmt">// résultat du prévisionnel cascade</span>
+<span class="kw">var</span> _vue       = <span class="str">'msn'</span>;      <span class="cmt">// msn | station | ressource</span>
+<span class="kw">var</span> _zoom      = <span class="str">'semaine'</span>;  <span class="cmt">// jour | semaine | mois</span></pre>
+
+  <h3>Pipeline de rendu</h3>
+  <div class="flow">
+    <div class="flow-box blue">loadPlanning()</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box">3 appels GAS parallèles</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box amber">renderGantt()</div>
+  </div>
+  <div class="flow">
+    <div class="flow-box amber">renderGantt()</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box purple">buildPredictive()</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box">buildGroups()</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box green">buildRow() × N</div>
+  </div>
+
+  <h3>Fonctions utilitaires date</h3>
+  <ul class="fn-list">
+    <li><span class="fn-name">isoDate(d)</span><span class="fn-desc">Date → "YYYY-MM-DD". Filtre les dates invalides ou antérieures à 2000.</span></li>
+    <li><span class="fn-name">diffDays(a, b)</span><span class="fn-desc">Différence en jours calendaires (b - a).</span></li>
+    <li><span class="fn-name">addDays(d, n)</span><span class="fn-desc">Ajoute n jours calendaires.</span></li>
+    <li><span class="fn-name">addStationWorkDays(startIso, n, workDaysArr)</span><span class="fn-desc">Ajoute n jours en ne comptant que les jours ouvrés de la station.</span></li>
+    <li><span class="fn-name">shiftCalDays(isoStr, days)</span><span class="fn-desc">Décale une date ISO de N jours calendaires (pour la cascade prévisionnel).</span></li>
+    <li><span class="fn-name">dateToX(isoD, cols, colW)</span><span class="fn-desc">Convertit une date en position X (px) dans la grille Gantt selon les colonnes générées.</span></li>
+  </ul>
+
+  <h3><code>calcFinDate(line)</code> — Fin calculée d'une station</h3>
+  <p>Fonction centrale du Gantt prévisionnel. <code>impact_h_incidents</code> et <code>impact_h_ts</code> sont injectés par <code>getPlanning()</code>, pas stockés dans la feuille Planning.</p>
+  <pre><span class="kw">var</span> st   = App.state.stations.find(s => s.id === line.station_id);
+<span class="cmt">// mode_fonctionnement = "2/8" → 2 quartes de 8h. On prend le premier segment.</span>
+<span class="kw">var</span> nbQ  = parseInt(String(st.mode_fonctionnement || <span class="str">'1'</span>).split(<span class="str">'/'</span>)[<span class="num">0</span>], <span class="num">10</span>) || <span class="num">1</span>;
+<span class="kw">var</span> tEff = st.temps_effectif_quart_h;   <span class="cmt">// heures effectives par quart (ex: 7.5h)</span>
+<span class="kw">var</span> tCyc = st.temps_cycle_h
+         + line.impact_h_incidents       <span class="cmt">// ← calculé depuis feuille Incidents</span>
+         + line.impact_h_ts;             <span class="cmt">// ← calculé depuis feuille TS</span>
+<span class="kw">var</span> hJour = nbQ * tEff;                 <span class="cmt">// heures productives par jour</span>
+<span class="kw">var</span> jours = Math.ceil(tCyc / hJour);   <span class="cmt">// jours ouvrés de station nécessaires</span>
+<span class="kw">return</span> addStationWorkDays(line.date_debut_reelle || line.date_debut_ppr, jours, st.jours_travail);</pre>
+
+  <h3><code>barInfo(line)</code> — Couleur &amp; style d'une barre</h3>
+  <table>
+    <tr><th>Statut</th><th>Condition</th><th>Couleur</th><th>Style</th></tr>
+    <tr><td>terminé</td><td>fin_réelle ≤ fin_ppr</td><td><span class="badge badge-green">Vert</span></td><td>Hachures blanches diagonales</td></tr>
+    <tr><td>terminé</td><td>fin_réelle &gt; fin_ppr</td><td><span class="badge" style="background:rgba(249,115,22,.15);color:#f97316;border:1px solid rgba(249,115,22,.3);">Orange</span></td><td>Hachures sombres</td></tr>
+    <tr><td>bloqué</td><td>—</td><td><span class="badge badge-red">Rouge</span></td><td>Hachures sombres</td></tr>
+    <tr><td>en_cours</td><td>aujourd'hui &gt; fin_ppr + 3j</td><td><span class="badge badge-red">Rouge</span></td><td>Hachures sombres</td></tr>
+    <tr><td>en_cours</td><td>aujourd'hui &gt; fin_ppr (≤3j)</td><td><span class="badge badge-amber">Ambre</span></td><td>Plein</td></tr>
+    <tr><td>en_cours</td><td>dans les temps</td><td><span class="badge badge-blue">Bleu</span></td><td>Plein</td></tr>
+    <tr><td>planifié</td><td>décalé par cascade</td><td><span class="badge badge-amber">Ambre</span></td><td>Plein</td></tr>
+    <tr><td>planifié</td><td>today &gt; début PPR</td><td><span class="badge badge-amber">Ambre</span></td><td>Hachures (n'a pas démarré)</td></tr>
+    <tr><td>planifié</td><td>futur</td><td><span class="badge badge-gray">Gris</span></td><td>Plein</td></tr>
+  </table>
+
+  <h3>Couches de rendu d'une ligne (<code>buildRow</code>)</h3>
+  <p>Chaque ligne du Gantt est composée de plusieurs éléments HTML superposés en <code>position:absolute</code> :</p>
+  <table>
+    <tr><th>Couche</th><th>Description</th></tr>
+    <tr><td><code>bgHtml</code></td><td>Fond week-ends (grisé) + colonne aujourd'hui (bleu transparent)</td></tr>
+    <tr><td><code>todayHtml</code></td><td>Ligne verticale bleue indiquant aujourd'hui</td></tr>
+    <tr><td><code>airplaneHtml</code></td><td>Ligne verte pointillée + icône avion = date livraison prévue MSN</td></tr>
+    <tr><td><code>prevBarHtml</code></td><td>Barre fantôme PPR (pointillée, 6px, opacité .3) — référence baseline. Masquée en vue MSN (affichée sur l'en-tête de groupe).</td></tr>
+    <tr><td><code>calcBarHtml</code></td><td>Barre solide principale (10px). Pour en_cours : de date_debut à today.</td></tr>
+    <tr><td><code>projBarHtml</code></td><td>Barre projetée (today → fin prévue) — pointillée, opacité .3, arrondi droit uniquement.</td></tr>
+    <tr><td><code>flagHtml</code></td><td>Drapeau SVG sur la dernière station du MSN (fin prévue ou réelle).</td></tr>
+    <tr><td><code>delayHtml</code></td><td>Badge "+Xj / -Xj" ancré à la fin de la barre.</td></tr>
+  </table>
+
+  <h3>Vues disponibles</h3>
+  <table>
+    <tr><th>Vue</th><th>Groupement</th><th>Rendu barres</th></tr>
+    <tr><td>Par MSN</td><td>Un groupe par MSN. En-tête = barres PPR condensées (buildMsnBarArea).</td><td>buildRow() par station</td></tr>
+    <tr><td>Par Station</td><td>Un groupe par station.</td><td>buildLaneRow() (swimlane par bâti)</td></tr>
+    <tr><td>Par EC</td><td>Un groupe par EC. Sous-en-tête par station.</td><td>buildLaneRow() par station</td></tr>
+  </table>
+</section>
+
+<hr>
+
+<!-- PERMISSIONS -->
+<section id="permissions">
+  <h2>Système de permissions</h2>
+
+  <p>Chaque rôle possède un tableau JSON de permissions. La vérification est <strong>toujours côté serveur</strong> via <code>requirePermission()</code>. Le frontend utilise <code>App.state.user.permissions</code> pour masquer les boutons (UI uniquement, pas de sécurité).</p>
+
+  <div class="two-col">
+    <div>
+      <h4>Permissions lecture</h4>
+      <ul style="list-style:none;padding:0;">
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>voir_dashboard</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>voir_gantt</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>voir_stations</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>voir_incidents</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>voir_planning</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>voir_etp</code></li>
+      </ul>
+    </div>
+    <div>
+      <h4>Permissions écriture</h4>
+      <ul style="list-style:none;padding:0;">
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>editer_stations</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>editer_planning</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>editer_incidents</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>editer_etp</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>valider_passages</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>configurer_site</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>gerer_roles</code></li>
+        <li style="padding:4px 0;color:#cbd5e1;font-size:13px;"><code>gerer_utilisateurs</code></li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Rôles types</h3>
+  <table>
+    <tr><th>Rôle</th><th>Permissions typiques</th></tr>
+    <tr><td>Directeur</td><td>Toutes les permissions</td></tr>
+    <tr><td>Chef d'atelier</td><td>voir_*, editer_*, valider_passages</td></tr>
+    <tr><td>Opérateur</td><td>voir_*, valider_passages</td></tr>
+    <tr><td>Observateur</td><td>voir_dashboard, voir_gantt uniquement</td></tr>
+  </table>
+</section>
+
+<hr>
+
+<!-- CYCLE DE VIE MSN -->
+<section id="cycle-vie">
+  <h2>Cycle de vie d'un MSN</h2>
+
+  <h3>Statuts d'une ligne de planning</h3>
+  <div class="flow">
+    <div class="flow-box gray">planifié</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box blue">en_cours</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box green">terminé</div>
+  </div>
+  <div class="flow">
+    <div class="flow-box blue">en_cours</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box red" style="background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.5);color:#ef4444;border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;">bloqué</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box blue">en_cours</div>
+  </div>
+
+  <h3>Transition planifié → en_cours</h3>
+  <p>Via le bouton "Saisir date début" dans le modal Gantt. Appel <code>savePlanningLine</code> avec <code>date_debut_reelle + statut: 'en_cours'</code>. <span class="badge badge-amber">editer_planning</span></p>
+
+  <h3>Transition en_cours → terminé (<code>validerPassage</code>)</h3>
+  <p>Via le bouton "Valider le passage" dans le modal Gantt. <span class="badge badge-purple">valider_passages</span></p>
+  <pre>validerPassage({
+  planning_id: <span class="str">"abc123"</span>,
+  date_fin:    <span class="str">"2026-04-10"</span>,
+  heure_fin:   <span class="str">"16:30"</span>,
+  notes:       <span class="str">"RAS"</span>
+})
+<span class="cmt">// 1. Ferme la ligne courante :
+//    date_fin_reelle, heure_fin_reelle, statut='terminé', valide_par=email, notes
+//
+// 2. Ouvre automatiquement les stations suivantes :
+//    Pour chaque dépendance (stationId dépend de station_id clôturée),
+//    si TOUS les prédécesseurs de stationId sont maintenant terminés
+//    → crée ou met à jour la ligne Planning avec statut='en_cours'
+//
+// 3. Invalide le cache Planning
+// Retourne : { success, message, ateliers_ouverts: [stationId, ...] }</span></pre>
+
+  <h3>Avancement MSN</h3>
+  <pre><span class="kw">var</span> avancement = Math.round((termines / total) * <span class="num">100</span>);
+<span class="cmt">// termines = stations avec statut='terminé'
+// total    = toutes les stations du MSN dans Planning</span></pre>
+</section>
+
+<hr>
+
+<!-- CASCADE -->
+<section id="cascade">
+  <h2>Gantt prévisionnel — Cascade de retards</h2>
+
+  <div class="callout callout-blue">
+    La cascade est calculée côté <strong>client uniquement</strong> dans <code>buildPredictive()</code>. Rien n'est écrit en Sheets. Elle se recalcule à chaque <code>renderGantt()</code>.
+  </div>
+
+  <h3>Principe</h3>
+  <p>Pour chaque MSN, les stations sont parcourues dans l'ordre (<code>stationOrder</code>). Un compteur <code>shiftJ</code> accumule le retard cumulé en jours calendaires :</p>
+
+  <table>
+    <tr><th>Statut</th><th>pred_debut</th><th>pred_fin</th><th>Effet sur shiftJ</th></tr>
+    <tr><td>terminé</td><td>date_debut_reelle</td><td>date_fin_reelle</td><td><code>shiftJ = max(shiftJ, fin_réelle - fin_ppr)</code></td></tr>
+    <tr><td>en_cours</td><td>date_debut_reelle</td><td>calcFinDate()</td><td><code>shiftJ = max(shiftJ, pred_fin - fin_ppr)</code></td></tr>
+    <tr><td>bloqué</td><td>date_debut_reelle</td><td>null (inconnu)</td><td>shiftJ inchangé</td></tr>
+    <tr><td>planifié</td><td>ppr_debut + shiftJ</td><td>calculé depuis config station</td><td>inchangé (hérite)</td></tr>
+  </table>
+
+  <h3>Code de la fonction</h3>
+  <pre><span class="kw">function</span> <span class="fn">buildPredictive</span>(planning) {
+  <span class="kw">var</span> result = {};
+  <span class="cmt">// Grouper par MSN</span>
+  <span class="kw">var</span> byMsn = {};
+  planning.forEach(<span class="kw">function</span>(line) { byMsn[line.msn_id].push(line); });
+
+  Object.keys(byMsn).forEach(<span class="kw">function</span>(msnId) {
+    <span class="kw">var</span> lines  = byMsn[msnId].sort(<span class="kw">by</span> stationOrder);
+    <span class="kw">var</span> shiftJ = <span class="num">0</span>; <span class="cmt">// décalage cumulé en jours</span>
+
+    lines.forEach(<span class="kw">function</span>(line) {
+      <span class="kw">if</span> (line.statut === <span class="str">'terminé'</span>) {
+        predFin = date_fin_reelle;
+        shiftJ  = Math.max(shiftJ, diffDays(pprFin, predFin));
+
+      } <span class="kw">else if</span> (line.statut === <span class="str">'en_cours'</span>) {
+        predFin = <span class="fn">calcFinDate</span>(line) || pprFin + shiftJ;
+        shiftJ  = Math.max(shiftJ, diffDays(pprFin, predFin));
+
+      } <span class="kw">else if</span> (line.statut === <span class="str">'planifié'</span>) {
+        predDeb  = <span class="fn">shiftCalDays</span>(pprDeb, shiftJ); <span class="cmt">// décalé !</span>
+        predFin  = calculerDureeDepuisConfig(station, predDeb);
+        isShifted = shiftJ > <span class="num">0</span>;
+      }
+
+      result[line.id] = { pred_debut, pred_fin, delay_j, is_shifted };
+    });
+  });
+  <span class="kw">return</span> result;
+}</pre>
+
+  <h3>Résultat visible dans le Gantt</h3>
+  <div class="two-col">
+    <div class="card">
+      <h4>Station en_cours</h4>
+      <p>Barre solide de <code>date_debut_reelle</code> à <strong>aujourd'hui</strong> + extension pointillée de aujourd'hui à <code>pred_fin</code>. Badge "+Xj vs PPR".</p>
+    </div>
+    <div class="card">
+      <h4>Station planifié décalée</h4>
+      <p>Barre <strong>ambre</strong> (au lieu de grise) positionnée sur les dates <code>pred_debut</code> et <code>pred_fin</code> décalées. Badge "+Xj vs PPR".</p>
+    </div>
+  </div>
+
+  <h3>Modal de détail — onglets dates</h3>
+  <table>
+    <tr><th>Ligne</th><th>Description</th></tr>
+    <tr><td><strong>PPR</strong></td><td>Baseline contrat. Référence immuable.</td></tr>
+    <tr><td><strong>PPA</strong></td><td>Plan actualisé (informatif). Importé depuis fichier.</td></tr>
+    <tr><td><strong>Réel</strong></td><td>Dates saisies à la validation. Vides si station non terminée.</td></tr>
+    <tr><td><strong style="color:#f59e0b;">Prévisionnel</strong></td><td>Calculé en cascade. Badge "+Xj vs PPR" si décalé. Bordure ambre.</td></tr>
+  </table>
+</section>
+
+<hr>
+
+<!-- IMPORT PPR/PPA -->
+<section id="import">
+  <h2>Import PPR / PPA</h2>
+
+  <p>Deux feuilles de staging (<code>Import_PPR</code>, <code>Import_PPA</code>) sont créées par <code>createImportSheets()</code> dans Setup.gs.</p>
+
+  <h3>Format d'import (6 colonnes)</h3>
+  <table>
+    <tr><th>Colonne</th><th>Format</th><th>Exemple</th></tr>
+    <tr><td><code>msn_id</code></td><td>string</td><td>700</td></tr>
+    <tr><td><code>station_id</code></td><td>string</td><td>PA-500</td></tr>
+    <tr><td><code>date_debut</code></td><td>yyyy-mm-dd</td><td>2026-01-15</td></tr>
+    <tr><td><code>heure_debut</code></td><td>hh:mm</td><td>08:00</td></tr>
+    <tr><td><code>date_fin</code></td><td>yyyy-mm-dd</td><td>2026-02-10</td></tr>
+    <tr><td><code>heure_fin</code></td><td>hh:mm</td><td>16:30</td></tr>
+  </table>
+
+  <h3>Procédure</h3>
+  <ol style="padding-left:20px;color:#cbd5e1;margin-bottom:16px;">
+    <li style="margin-bottom:8px;">Dans l'éditeur Apps Script, lancer <code>createImportSheets()</code> pour créer les onglets.</li>
+    <li style="margin-bottom:8px;">Coller les données Excel dans les onglets <code>Import_PPR</code> et <code>Import_PPA</code>.</li>
+    <li style="margin-bottom:8px;">Lancer <code>loadFromImportSheets()</code> — joint les deux tables sur (msn_id, station_id) et écrit les 18 colonnes dans <code>Planning</code>. Calcule le statut automatiquement.</li>
+  </ol>
+
+  <h3>Calcul automatique du statut à l'import</h3>
+  <table>
+    <tr><th>Condition</th><th>Statut affecté</th></tr>
+    <tr><td>date_fin_ppr &lt; aujourd'hui</td><td>terminé</td></tr>
+    <tr><td>date_debut_ppr ≤ aujourd'hui ≤ date_fin_ppr</td><td>en_cours</td></tr>
+    <tr><td>date_debut_ppr &gt; aujourd'hui</td><td>planifié</td></tr>
+  </table>
+</section>
+
+<hr>
+
+<!-- DEPLOY -->
+<section id="deploy">
+  <h2>Déploiement</h2>
+
+  <h3>Commandes</h3>
+  <pre><span class="cmt"># Depuis flowfactory-v2/ — build + push vers Apps Script</span>
+bash deploy.sh
+
+<span class="cmt"># Depuis dist/ — mise à jour du déploiement production existant</span>
+clasp deploy --deploymentId AKfycbxFO8zr6...sgn_ --description <span class="str">"Description"</span>
+
+<span class="cmt"># URLs</span>
+Script : https://script.google.com/d/18r0iGlhhoOa.../edit
+WebApp : https://script.google.com/macros/s/AKfycbxFO8zr.../exec</pre>
+
+  <div class="callout callout-amber">
+    <strong>Limite Apps Script :</strong> 20 déploiements versionnés max. Toujours utiliser <code>--deploymentId</code> pour mettre à jour le déploiement existant et non en créer un nouveau.
+  </div>
+
+  <h3>Structure dist/ (ce qui est poussé vers Apps Script)</h3>
+  <pre>dist/
+├── appsscript.json       <span class="cmt"># manifest (scopes OAuth, timezone)</span>
+├── Auth.gs
+├── Code.gs
+├── DataService.gs
+├── KpiService.gs
+├── PlanningService.gs
+├── Setup.gs
+├── index.html            <span class="cmt"># shell SPA avec includes GAS résolus</span>
+├── css_styles.html
+├── js_app.html
+├── js_components.html
+├── js_page-dashboard.html
+├── js_page-gantt.html
+├── js_page-planning.html
+├── js_page-stations.html
+├── js_page-etp.html
+├── js_page-incidents.html
+└── js_page-admin.html</pre>
+
+  <h3>Après déploiement — Données de test</h3>
+  <p>Si les données Sheets n'ont pas encore été initialisées avec le jeu de données réaliste (MSNs répartis sur Oct 2025 – Mar 2026), lancer depuis l'éditeur Apps Script :</p>
+  <pre><span class="fn">resetPlanningAndSimulate</span>() <span class="cmt">// dans Setup.gs</span></pre>
+  <p>Cela efface le Planning et recréée les données de simulation avec les bases dates correctes (MSN 700 en finition GT11, MSN 705 en début LA, etc.).</p>
+
+  <hr>
+  <p style="text-align:center;color:var(--muted);font-size:12px;padding:20px 0;">FlowFactory v2 — Documentation générée le 23/03/2026</p>
+</section>
+
+</main>
+</div>
+
+<script>
+// Navigation active
+var sections = document.querySelectorAll('section[id]');
+var links = document.querySelectorAll('nav a[href^="#"]');
+
+function updateActive() {
+  var scrollY = window.scrollY + 120;
+  var current = '';
+  sections.forEach(function(s) {
+    if (s.offsetTop <= scrollY) current = s.id;
+  });
+  links.forEach(function(a) {
+    a.classList.toggle('active', a.getAttribute('href') === '#' + current);
+  });
+}
+
+window.addEventListener('scroll', updateActive);
+updateActive();
+
+links.forEach(function(a) {
+  a.addEventListener('click', function(e) {
+    e.preventDefault();
+    var target = document.querySelector(this.getAttribute('href'));
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+});
+</script>
+</body>
+</html>

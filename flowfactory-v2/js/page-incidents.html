@@ -1,0 +1,480 @@
+<script>
+// ============================================================
+// page-incidents.html — Gestion des Incidents
+// ============================================================
+
+var PageIncidents = (function () {
+  'use strict';
+
+  var _incidents  = [];
+  var _msnList    = [];
+
+  var _filterStatut   = '';
+  var _filterPriorite = '';
+  var _filterEc       = '';
+  var _search         = '';
+  var _archiveOpen    = false;
+
+  // ── Utilitaires ──────────────────────────────────────────
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function today() {
+    var d = new Date();
+    var mm = d.getMonth() + 1;
+    var dd = d.getDate();
+    return d.getFullYear() + '-' + (mm < 10 ? '0' : '') + mm + '-' + (dd < 10 ? '0' : '') + dd;
+  }
+
+  function prioriteBadge(p) {
+    var map = {
+      critique: 'badge-danger',
+      haute:     'badge-warning',
+      moyenne:   'badge-info',
+      basse:     'badge-muted'
+    };
+    return '<span class="badge ' + (map[p] || 'badge-muted') + '">' + esc(p || '—') + '</span>';
+  }
+
+  function statutBadge(s) {
+    var map = {
+      ouvert:   'badge-danger',
+      en_cours: 'badge-warning',
+      resolu:   'badge-success',
+      'résolu': 'badge-success'
+    };
+    return '<span class="badge ' + (map[s] || 'badge-muted') + '">' + esc(s || '—') + '</span>';
+  }
+
+  function stationNom(stationId) {
+    var st = (App.state.stations || []).find(function (s) { return String(s.id) === String(stationId); });
+    return st ? st.id : (stationId || '—');
+  }
+
+  // ── Render principal ─────────────────────────────────────
+  function render(container) {
+    var canEdit = App.state.user && App.state.user.permissions &&
+      App.state.user.permissions.indexOf('editer_incidents') !== -1;
+
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Incidents</div>' +
+          '<div class="page-subtitle">Déclaration et suivi des aléas de production</div>' +
+        '</div>' +
+        '<div class="page-actions">' +
+          (canEdit
+            ? '<button class="btn btn-primary" id="btn-add-incident">' +
+                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
+                'Déclarer un incident</button>'
+            : '') +
+        '</div>' +
+      '</div>' +
+
+      // Barre de filtres
+      '<div class="card mb-4" style="padding:14px 16px;">' +
+        '<div style="display:grid;grid-template-columns:1fr auto auto auto;gap:10px;align-items:center;">' +
+          '<input type="search" id="filter-search" placeholder="Rechercher dans la description…" ' +
+            'style="padding:7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+          '<select id="filter-statut" style="padding:7px 32px 7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+            '<option value="">Tous les statuts</option>' +
+            '<option value="ouvert">Ouvert</option>' +
+            '<option value="en_cours">En cours</option>' +
+            '<option value="résolu">Résolu</option>' +
+          '</select>' +
+          '<select id="filter-priorite" style="padding:7px 32px 7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+            '<option value="">Toutes priorités</option>' +
+            '<option value="critique">Critique</option>' +
+            '<option value="haute">Haute</option>' +
+            '<option value="moyenne">Moyenne</option>' +
+            '<option value="basse">Basse</option>' +
+          '</select>' +
+          '<select id="filter-ec" style="padding:7px 32px 7px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;">' +
+            '<option value="">Tous les ECs</option>' +
+            buildEcOptions() +
+          '</select>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div id="incidents-table-content">' +
+          '<div style="display:flex;justify-content:center;padding:48px;"><div class="spinner"></div></div>' +
+        '</div>' +
+      '</div>';
+
+    // Listeners filtres
+    var filterIds = ['filter-search', 'filter-statut', 'filter-priorite', 'filter-ec'];
+    filterIds.forEach(function (fid) {
+      var el = container.querySelector('#' + fid);
+      if (!el) return;
+      el.addEventListener('input',  onFilterChange);
+      el.addEventListener('change', onFilterChange);
+    });
+
+    if (canEdit) {
+      var addBtn = container.querySelector('#btn-add-incident');
+      if (addBtn) addBtn.addEventListener('click', function () { openIncidentModal(null, canEdit); });
+    }
+
+    loadIncidents(container, canEdit);
+  }
+
+  function buildEcOptions() {
+    return (App.state.ecs || []).map(function (ec) {
+      return '<option value="' + esc(ec.id) + '">' + esc(ec.nom) + '</option>';
+    }).join('');
+  }
+
+  function onFilterChange() {
+    var s = document.getElementById('filter-search');
+    var st = document.getElementById('filter-statut');
+    var pr = document.getElementById('filter-priorite');
+    var ec = document.getElementById('filter-ec');
+    _search         = s  ? s.value.toLowerCase()  : '';
+    _filterStatut   = st ? st.value               : '';
+    _filterPriorite = pr ? pr.value               : '';
+    _filterEc       = ec ? ec.value               : '';
+    renderTable();
+  }
+
+  // ── Chargement des données ───────────────────────────────
+  function loadIncidents(container, canEdit) {
+    var pending = 2;
+    function done() {
+      pending--;
+      if (pending === 0) renderTable(canEdit);
+    }
+
+    App.call('getIncidents', App.activeUap ? { uap_id: App.activeUap } : {}, function (data) {
+      _incidents = Array.isArray(data) ? data : [];
+      done();
+    }, function (e) {
+      _incidents = [];
+      App.toast((e && e.message) ? e.message : 'Erreur lors du chargement des incidents.', 'error');
+      done();
+    });
+
+    App.call('getMSNList', App.activeUap || null, function (data) {
+      _msnList = Array.isArray(data) ? data : [];
+      done();
+    }, function () {
+      _msnList = [];
+      done();
+    });
+  }
+
+  // ── Rendu du tableau filtré ──────────────────────────────
+  function renderTable(canEdit) {
+    if (canEdit === undefined) {
+      canEdit = App.state.user && App.state.user.permissions &&
+        App.state.user.permissions.indexOf('editer_incidents') !== -1;
+    }
+
+    // Stations de l'EC sélectionné (pour filtre EC)
+    var stationsForEc = null;
+    if (_filterEc) {
+      stationsForEc = (App.state.stations || [])
+        .filter(function (s) { return String(s.ec_id) === String(_filterEc); })
+        .map(function (s) { return String(s.id); });
+    }
+
+    var filtered = _incidents.filter(function (inc) {
+      if (_filterStatut && inc.statut !== _filterStatut) return false;
+      if (_filterPriorite && inc.priorite !== _filterPriorite) return false;
+      if (stationsForEc && stationsForEc.indexOf(String(inc.station_id)) === -1) return false;
+      if (_search && (inc.description || '').toLowerCase().indexOf(_search) === -1) return false;
+      return true;
+    });
+
+    // Séparer actifs et archivés (résolu)
+    var isResolued = function (inc) { return inc.statut === 'résolu' || inc.statut === 'resolu'; };
+    var activeIncs   = filtered.filter(function (inc) { return !isResolued(inc); });
+    var archivedIncs = filtered.filter(isResolued);
+
+    // Si filtre statut = résolu, tout va dans archives (ouvert directement)
+    if (_filterStatut === 'résolu' || _filterStatut === 'resolu') {
+      archivedIncs = filtered;
+      activeIncs   = [];
+      _archiveOpen = true;
+    }
+
+    // Tri : critique en premier, puis par date décroissante
+    var prioOrder = { critique: 0, haute: 1, moyenne: 2, basse: 3 };
+    function sortIncs(arr) {
+      return arr.slice().sort(function (a, b) {
+        var pa = prioOrder[a.priorite] !== undefined ? prioOrder[a.priorite] : 4;
+        var pb = prioOrder[b.priorite] !== undefined ? prioOrder[b.priorite] : 4;
+        if (pa !== pb) return pa - pb;
+        return (b.date || '') < (a.date || '') ? -1 : 1;
+      });
+    }
+    activeIncs   = sortIncs(activeIncs);
+    archivedIncs = sortIncs(archivedIncs);
+
+    var tableContent = document.getElementById('incidents-table-content');
+    if (!tableContent) return;
+
+    if (!filtered.length) {
+      tableContent.innerHTML = UI.emptyState('Aucun incident ne correspond aux filtres.');
+      return;
+    }
+
+    function buildRows(list) {
+      return list.map(function (inc) {
+        var descTrunc = (inc.description || '').length > 80
+          ? esc(inc.description.substring(0, 80)) + '<span class="text-muted">…</span>'
+          : esc(inc.description || '');
+
+        var msn = _msnList.find(function (m) { return String(m.id) === String(inc.msn_id); });
+        var msnLabel = msn ? esc(String(msn.id)) : esc(String(inc.msn_id || '—'));
+
+        var isActive = inc.statut === 'en_cours' || inc.statut === 'ouvert';
+        var actions = '';
+        if (canEdit) {
+          actions += '<button class="btn btn-ghost btn-sm" data-action="edit-inc" data-id="' + esc(inc.id) + '">Voir/Modifier</button>';
+          if (isActive) {
+            actions += '<button class="btn btn-success btn-sm" data-action="resolve-inc" data-id="' + esc(inc.id) + '">Résoudre</button>';
+          }
+        }
+
+        return '<tr>' +
+          '<td style="white-space:nowrap;">' + App.formatDate(inc.date) + '</td>' +
+          '<td><code style="font-size:12px;">' + msnLabel + '</code></td>' +
+          '<td><code style="font-size:12px;">' + esc(stationNom(inc.station_id)) + '</code></td>' +
+          '<td style="max-width:240px;">' + descTrunc + '</td>' +
+          '<td style="text-align:right;">' + (inc.impact_h ? esc(inc.impact_h) + ' h' : '—') + '</td>' +
+          '<td>' + prioriteBadge(inc.priorite) + '</td>' +
+          '<td>' + statutBadge(inc.statut) + '</td>' +
+          '<td><div class="table-actions">' + actions + '</div></td>' +
+        '</tr>';
+      }).join('');
+    }
+
+    var thead = '<thead><tr>' +
+      '<th>Date</th><th>MSN</th><th>Station</th>' +
+      '<th>Description</th><th style="text-align:right;">Impact (h)</th>' +
+      '<th>Priorité</th><th>Statut</th><th></th>' +
+    '</tr></thead>';
+
+    var html = '';
+
+    // ── Tableau actifs ──
+    if (activeIncs.length) {
+      html +=
+        '<div class="table-wrapper">' +
+          '<table class="table">' + thead +
+            '<tbody>' + buildRows(activeIncs) + '</tbody>' +
+          '</table>' +
+        '</div>';
+    } else if (!archivedIncs.length) {
+      html += UI.emptyState('Aucun incident actif.');
+    }
+
+    // ── Section archives (résolu) ──
+    if (archivedIncs.length) {
+      var chevron = _archiveOpen
+        ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 15 12 9 6 15"/></svg>'
+        : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>';
+      html +=
+        '<div style="margin-top:' + (activeIncs.length ? '8' : '0') + 'px;">' +
+          '<button id="archive-toggle" style="display:flex;align-items:center;gap:8px;width:100%;padding:10px 16px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;cursor:pointer;font-size:12px;font-weight:600;color:var(--muted);text-align:left;">' +
+            chevron +
+            'Archives — ' + archivedIncs.length + ' incident' + (archivedIncs.length > 1 ? 's' : '') + ' résolu' + (archivedIncs.length > 1 ? 's' : '') +
+          '</button>' +
+          '<div id="archive-body" style="' + (_archiveOpen ? '' : 'display:none;') + 'border:1px solid var(--border);border-top:none;border-radius:0 0 10px 10px;overflow:hidden;">' +
+            '<table class="table">' + thead +
+              '<tbody>' + buildRows(archivedIncs) + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>';
+    }
+
+    tableContent.innerHTML = html;
+
+    // Toggle archives
+    var toggleBtn = tableContent.querySelector('#archive-toggle');
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', function () {
+        _archiveOpen = !_archiveOpen;
+        renderTable(canEdit);
+      });
+    }
+
+    // Délégation d'événements (actifs + archives)
+    tableContent.onclick = function (e) {
+      var btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      var action = btn.getAttribute('data-action');
+      var id     = btn.getAttribute('data-id');
+      var inc    = _incidents.find(function (i) { return String(i.id) === String(id); });
+
+      if (action === 'edit-inc' && inc) {
+        openIncidentModal(inc, canEdit);
+      } else if (action === 'resolve-inc' && inc) {
+        UI.confirm('Marquer l\'incident comme résolu ?').then(function(confirmed) {
+          if (!confirmed) return;
+          var updated = Object.assign({}, inc, { statut: 'résolu' });
+          App.call('updateIncident', updated, function () {
+            _incidents = _incidents.map(function (i) {
+              return String(i.id) === String(id) ? updated : i;
+            });
+            App.toast('Incident résolu.', 'success');
+            renderTable(canEdit);
+          }, function (err) {
+            App.toast((err && err.message) ? err.message : 'Erreur lors de la résolution.', 'error');
+          });
+        });
+      }
+    };
+  }
+
+  // ── Modal incident ───────────────────────────────────────
+  function openIncidentModal(incident, canEdit) {
+    var isEdit = !!incident;
+    var todayStr = today();
+
+    var msnOptions = _msnList.map(function (m) {
+      var sel = isEdit && String(incident.msn_id) === String(m.id) ? ' selected' : '';
+      return '<option value="' + esc(m.id) + '"' + sel + '>' + esc(m.id) + '</option>';
+    }).join('');
+
+    var stationOptions = (App.state.stations || [])
+      .filter(function(s) {
+        if (!App.activeUap) return true;
+        var uapStIds = App.getActiveUapStationIds();
+        return uapStIds.indexOf(String(s.id)) !== -1;
+      })
+      .map(function (s) {
+        var sel = isEdit && String(incident.station_id) === String(s.id) ? ' selected' : '';
+        return '<option value="' + esc(s.id) + '"' + sel + '>' + esc(s.id) + '</option>';
+      }).join('');
+
+    var prioriteOptions = ['critique', 'haute', 'moyenne', 'basse'].map(function (p) {
+      var sel = isEdit ? (incident.priorite === p ? ' selected' : '') : (p === 'moyenne' ? ' selected' : '');
+      return '<option value="' + p + '"' + sel + '>' + p.charAt(0).toUpperCase() + p.slice(1) + '</option>';
+    }).join('');
+
+    var statutOptions = isEdit
+      ? ['ouvert', 'en_cours', 'résolu'].map(function (s) {
+          var sel = incident.statut === s ? ' selected' : '';
+          return '<option value="' + s + '"' + sel + '>' + s + '</option>';
+        }).join('')
+      : '<option value="ouvert" selected>Ouvert</option><option value="en_cours">En cours</option>';
+
+    var disabled = !canEdit ? ' disabled' : '';
+
+    var body =
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label' + (!isEdit ? ' required' : '') + '">MSN</label>' +
+          (msnOptions
+            ? '<select id="inc-msn"' + disabled + '><option value="">Sélectionner…</option>' + msnOptions + '</select>'
+            : '<input type="text" id="inc-msn-text" value="' + (isEdit ? esc(incident.msn_id) : '') + '"' + disabled + ' placeholder="ID du MSN">') +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label required">Station</label>' +
+          '<select id="inc-station"' + disabled + '><option value="">Sélectionner…</option>' + stationOptions + '</select>' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label required">Description</label>' +
+        '<textarea id="inc-desc" rows="3" placeholder="Décrivez l\'incident, ses causes et conséquences…"' + disabled + '>' +
+          (isEdit ? esc(incident.description) : '') +
+        '</textarea>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label">Date</label>' +
+          '<input type="date" id="inc-date" value="' + (isEdit ? esc(incident.date || todayStr) : todayStr) + '"' + disabled + '>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Impact (h)</label>' +
+          '<input type="number" id="inc-impact" value="' + (isEdit ? esc(incident.impact_h || 0) : 0) + '" min="0" step="0.5"' + disabled + '>' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label">Priorité</label>' +
+          '<select id="inc-priorite"' + disabled + '>' + prioriteOptions + '</select>' +
+        '</div>' +
+        (isEdit
+          ? '<div class="form-group"><label class="form-label">Statut</label>' +
+              '<select id="inc-statut"' + disabled + '>' + statutOptions + '</select></div>'
+          : '') +
+      '</div>' +
+      (isEdit && incident.cree_par
+        ? '<div class="text-muted text-sm mt-2">Créé par ' + esc(incident.cree_par) + '</div>'
+        : '');
+
+    var footer = canEdit
+      ? '<button class="btn btn-ghost" onclick="UI.hideModal()">Annuler</button>' +
+        '<button class="btn btn-primary" id="btn-save-inc">' + (isEdit ? 'Enregistrer' : 'Déclarer') + '</button>'
+      : '<button class="btn btn-primary" onclick="UI.hideModal()">Fermer</button>';
+
+    UI.showModal(isEdit ? 'Incident #' + incident.id : 'Déclarer un incident', body, footer);
+
+    if (!canEdit) return;
+
+    setTimeout(function () {
+      var saveBtn = document.getElementById('btn-save-inc');
+      if (!saveBtn) return;
+
+      saveBtn.addEventListener('click', function () {
+        var msnEl = document.getElementById('inc-msn') || document.getElementById('inc-msn-text');
+        var msnId = msnEl ? msnEl.value : '';
+        var stationId = (document.getElementById('inc-station') || {}).value || '';
+        var desc = ((document.getElementById('inc-desc') || {}).value || '').trim();
+
+        if (!stationId) { App.toast('Veuillez sélectionner une station.', 'error'); return; }
+        if (!desc) { App.toast('La description est requise.', 'error'); return; }
+
+        var data = {
+          msn_id:     msnId,
+          station_id: stationId,
+          description: desc,
+          impact_h:   parseFloat((document.getElementById('inc-impact') || {}).value) || 0,
+          priorite:   (document.getElementById('inc-priorite') || {}).value || 'moyenne',
+          date:       (document.getElementById('inc-date') || {}).value || todayStr
+        };
+
+        if (isEdit) {
+          data.id       = incident.id;
+          data.statut   = (document.getElementById('inc-statut') || {}).value || incident.statut;
+          data.cree_par = incident.cree_par || '';
+        }
+
+        saveBtn.disabled = true;
+
+        var fn = isEdit ? 'updateIncident' : 'saveIncident';
+        App.call(fn, data, function (result) {
+          if (!isEdit && result && result.id) data.id = result.id;
+
+          if (isEdit) {
+            _incidents = _incidents.map(function (i) {
+              return String(i.id) === String(incident.id) ? Object.assign({}, i, data) : i;
+            });
+          } else {
+            _incidents.unshift(data);
+          }
+
+          UI.hideModal();
+          App.toast(isEdit ? 'Incident mis à jour.' : 'Incident déclaré.', 'success');
+          renderTable();
+        }, function (err) {
+          saveBtn.disabled = false;
+          App.toast((err && err.message) ? err.message : 'Erreur lors de la sauvegarde.', 'error');
+        });
+      });
+    }, 50);
+  }
+
+  return {
+    render: render
+  };
+})();
+</script>

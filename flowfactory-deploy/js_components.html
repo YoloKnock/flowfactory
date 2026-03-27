@@ -1,0 +1,105 @@
+<script>
+// ============================================================
+// components.html — Composants réutilisables
+// ============================================================
+
+var UI = (function() {
+  'use strict';
+
+  /** Bouton de chargement (spinner inline) */
+  function btnLoading(btn) {
+    btn.disabled = true;
+    btn.dataset.originalText = btn.innerHTML;
+    btn.innerHTML = '<span class="loading-spinner" style="width:14px;height:14px;border-width:2px;display:inline-block;vertical-align:middle;margin-right:6px;"></span>Chargement...';
+  }
+
+  function btnReset(btn) {
+    btn.disabled = false;
+    if (btn.dataset.originalText) btn.innerHTML = btn.dataset.originalText;
+  }
+
+  /** Génère le HTML d'une card KPI */
+  function kpiCard(label, value, sub, colorClass) {
+    return '<div class="kpi-card">' +
+      '<div class="kpi-label">' + label + '</div>' +
+      '<div class="kpi-value ' + (colorClass || '') + '">' + value + '</div>' +
+      (sub ? '<div class="kpi-sub">' + sub + '</div>' : '') +
+      '</div>';
+  }
+
+  /** Génère le HTML d'un état vide */
+  function emptyState(message) {
+    return '<div class="empty-state">' +
+      '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>' +
+      '<p>' + message + '</p>' +
+      '</div>';
+  }
+
+  /** Spinner centré dans un container */
+  function spinner() {
+    return '<div style="display:flex;justify-content:center;padding:48px;">' +
+      '<div class="loading-spinner" style="width:32px;height:32px;"></div>' +
+      '</div>';
+  }
+
+  /** Dialog de confirmation */
+  function confirm(message, onConfirm) {
+    App.openModal(
+      'Confirmation',
+      '<p style="color:var(--text-secondary);">' + message + '</p>',
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-danger" id="confirm-btn">Confirmer</button>'
+    );
+    // Attache le handler après injection dans le DOM
+    setTimeout(function() {
+      var btn = document.getElementById('confirm-btn');
+      if (btn) btn.addEventListener('click', function() {
+        App.closeModal();
+        onConfirm();
+      });
+    }, 50);
+  }
+
+  /** Génère un select HTML à partir d'un tableau d'options */
+  function buildSelect(id, options, selectedValue, placeholder, cssClass) {
+    var cls = cssClass || 'form-select';
+    var html = '<select id="' + id + '" class="' + cls + '">';
+    if (placeholder) html += '<option value="">' + placeholder + '</option>';
+    options.forEach(function(opt) {
+      var val = typeof opt === 'object' ? opt.value : opt;
+      var label = typeof opt === 'object' ? opt.label : opt;
+      var sel = String(val) === String(selectedValue) ? ' selected' : '';
+      html += '<option value="' + val + '"' + sel + '>' + label + '</option>';
+    });
+    html += '</select>';
+    return html;
+  }
+
+  /** Barre de progression HTML */
+  function progressBar(percent, colorClass) {
+    percent = Math.min(100, Math.max(0, percent));
+    return '<div class="progress-bar">' +
+      '<div class="progress-fill ' + (colorClass || 'progress-accent') + '" style="width:' + percent + '%"></div>' +
+      '</div>';
+  }
+
+  /** Formate un nombre avec 1 décimale si besoin */
+  function formatNumber(n) {
+    if (n === null || n === undefined || n === '') return '—';
+    var num = parseFloat(n);
+    return isNaN(num) ? '—' : (num % 1 === 0 ? num.toString() : num.toFixed(1));
+  }
+
+  return {
+    btnLoading: btnLoading,
+    btnReset: btnReset,
+    kpiCard: kpiCard,
+    emptyState: emptyState,
+    spinner: spinner,
+    confirm: confirm,
+    buildSelect: buildSelect,
+    progressBar: progressBar,
+    formatNumber: formatNumber
+  };
+})();
+</script>

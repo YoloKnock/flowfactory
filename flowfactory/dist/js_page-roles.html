@@ -1,0 +1,248 @@
+<script>
+// ============================================================
+// page-roles.html — Gestion des rôles et utilisateurs
+// ============================================================
+
+var PageRoles = (function() {
+  'use strict';
+
+  var _roles = [];
+  var _users = [];
+
+  var ALL_PERMS = [
+    { key: 'voir_dashboard',      label: 'Voir le dashboard' },
+    { key: 'voir_gantt',          label: 'Voir le Gantt' },
+    { key: 'voir_ateliers',       label: 'Voir les ateliers' },
+    { key: 'voir_produits',       label: 'Voir les produits' },
+    { key: 'voir_incidents',      label: 'Voir les incidents' },
+    { key: 'editer_ateliers',     label: 'Éditer les ateliers' },
+    { key: 'editer_produits',     label: 'Éditer les produits' },
+    { key: 'editer_incidents',    label: 'Éditer les incidents' },
+    { key: 'valider_passages',    label: 'Valider les passages' },
+    { key: 'configurer_usine',    label: 'Configurer l\'usine' },
+    { key: 'gerer_roles',         label: 'Gérer les rôles' },
+    { key: 'gerer_utilisateurs',  label: 'Gérer les utilisateurs' }
+  ];
+
+  function init() {
+    var container = document.getElementById('page-container');
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div><div class="page-title">Rôles & Accès</div><div class="page-subtitle">Gestion des rôles et des utilisateurs</div></div>' +
+        '<button class="btn btn-primary" id="btn-add-role">+ Nouveau rôle</button>' +
+      '</div>' +
+      '<div class="card" style="margin-bottom:24px;">' +
+        '<div class="card-header"><div class="card-title">Rôles</div></div>' +
+        '<div id="roles-list">' + UI.spinner() + '</div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<div class="card-title">Utilisateurs</div>' +
+          '<button class="btn btn-primary btn-sm" id="btn-add-user">+ Ajouter</button>' +
+        '</div>' +
+        '<div id="users-list">' + UI.spinner() + '</div>' +
+      '</div>';
+
+    document.getElementById('btn-add-role').addEventListener('click', function() { openRoleModal(null); });
+    document.getElementById('btn-add-user').addEventListener('click', function() { openUserModal(null); });
+    loadData();
+  }
+
+  function loadData() {
+    App.cachedRun('getRoles', function(roles) {
+      _roles = roles;
+      renderRoles();
+    });
+
+    App.cachedRun('getUtilisateurs', function(users) {
+      _users = users;
+      renderUsers();
+    });
+  }
+
+  function renderRoles() {
+    if (!_roles.length) {
+      document.getElementById('roles-list').innerHTML = UI.emptyState('Aucun rôle défini.');
+      return;
+    }
+    var html = '<div style="display:grid;gap:12px;">';
+    _roles.forEach(function(role) {
+      var perms = [];
+      try { perms = JSON.parse(role.permissions); } catch(e) {}
+      var permLabels = perms.map(function(p) {
+        var found = ALL_PERMS.find(function(x) { return x.key === p; });
+        return found ? found.label : p;
+      });
+      html += '<div style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);padding:16px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+          '<span style="font-weight:600;font-size:15px;">' + escHtml(role.nom) + '</span>' +
+          '<div style="display:flex;gap:8px;">' +
+            '<button class="btn btn-ghost btn-sm" onclick="PageRoles._editRole(' + role.id + ')">Modifier</button>' +
+            '<button class="btn btn-danger btn-sm" onclick="PageRoles._deleteRole(' + role.id + ')">Supprimer</button>' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
+        permLabels.map(function(l) { return '<span class="badge badge-muted">' + escHtml(l) + '</span>'; }).join('') +
+        (permLabels.length === 0 ? '<span class="text-muted text-sm">Aucune permission</span>' : '') +
+        '</div>' +
+        '</div>';
+    });
+    html += '</div>';
+    document.getElementById('roles-list').innerHTML = html;
+  }
+
+  function renderUsers() {
+    if (!_users.length) {
+      document.getElementById('users-list').innerHTML = UI.emptyState('Aucun utilisateur enregistré.');
+      return;
+    }
+    var html = '<table><thead><tr>' +
+      '<th>Email</th><th>Rôle</th><th>Ateliers assignés</th><th></th>' +
+      '</tr></thead><tbody>';
+    _users.forEach(function(user) {
+      var role = _roles.find(function(r) { return parseInt(r.id) === parseInt(user.role_id); });
+      var roleName = role ? role.nom : 'Inconnu';
+      var ateliers = user.ateliers_assignes === 'tous' ? 'Tous' : user.ateliers_assignes;
+      html += '<tr>' +
+        '<td>' + escHtml(user.email) + '</td>' +
+        '<td><span class="badge badge-accent">' + escHtml(roleName) + '</span></td>' +
+        '<td class="text-muted">' + escHtml(String(ateliers)) + '</td>' +
+        '<td style="text-align:right;">' +
+          '<button class="btn btn-ghost btn-sm" onclick="PageRoles._editUser(\'' + escHtml(user.email) + '\')">Modifier</button>' +
+          '<button class="btn btn-danger btn-sm" style="margin-left:4px;" onclick="PageRoles._deleteUser(\'' + escHtml(user.email) + '\')">Supprimer</button>' +
+        '</td>' +
+        '</tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('users-list').innerHTML = html;
+  }
+
+  function openRoleModal(roleId) {
+    var role = roleId ? _roles.find(function(r) { return parseInt(r.id) === roleId; }) : null;
+    var currentPerms = [];
+    if (role) { try { currentPerms = JSON.parse(role.permissions); } catch(e) {} }
+    var title = role ? 'Modifier le rôle' : 'Nouveau rôle';
+
+    var checkboxes = ALL_PERMS.map(function(p) {
+      var checked = currentPerms.indexOf(p.key) !== -1 ? ' checked' : '';
+      return '<label class="check-item">' +
+        '<input type="checkbox" value="' + p.key + '"' + checked + '>' +
+        '<span>' + p.label + '</span></label>';
+    }).join('');
+
+    var body =
+      '<div class="form-group"><label class="form-label">Nom du rôle</label>' +
+      '<input type="text" id="role-nom" class="form-input" value="' + (role ? escHtml(role.nom) : '') + '" placeholder="ex: Manager"></div>' +
+      '<div class="form-label" style="margin-bottom:10px;">Permissions</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' + checkboxes + '</div>';
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-save-role">Enregistrer</button>';
+
+    App.openModal(title, body, footer);
+    setTimeout(function() {
+      document.getElementById('btn-save-role').addEventListener('click', function() {
+        saveRole(roleId);
+      });
+    }, 50);
+  }
+
+  function saveRole(roleId) {
+    var nom = document.getElementById('role-nom').value.trim();
+    if (!nom) { App.toast('Le nom du rôle est requis.', 'error'); return; }
+    var perms = [];
+    document.querySelectorAll('#modal-body input[type="checkbox"]:checked').forEach(function(cb) {
+      perms.push(cb.value);
+    });
+    var roleObj = { nom: nom, permissions: perms };
+    if (roleId) roleObj.id = roleId;
+
+    var btn = document.getElementById('btn-save-role');
+    UI.btnLoading(btn);
+
+    var fn = roleId ? 'updateRole' : 'addRole';
+    google.script.run
+      .withSuccessHandler(function() {
+        App.closeModal();
+        App.toast('Rôle enregistré.', 'success');
+        App.invalidateCache(['getRoles']); loadData();
+      })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      [fn](roleObj);
+  }
+
+  function openUserModal(email) {
+    var user = email ? _users.find(function(u) { return u.email === email; }) : null;
+    var roleOptions = _roles.map(function(r) { return { value: r.id, label: r.nom }; });
+    var body =
+      '<div class="form-group"><label class="form-label">Email Google</label>' +
+      '<input type="email" id="user-email-input" class="form-input" value="' + (user ? escHtml(user.email) : '') + '" ' + (user ? 'readonly' : '') + ' placeholder="prenom.nom@entreprise.com"></div>' +
+      '<div class="form-group"><label class="form-label">Rôle</label>' +
+      UI.buildSelect('user-role-id', roleOptions, user ? user.role_id : '', 'Sélectionner un rôle') + '</div>' +
+      '<div class="form-group"><label class="form-label">Ateliers assignés</label>' +
+      '<input type="text" id="user-ateliers" class="form-input" value="' + (user ? escHtml(String(user.ateliers_assignes || 'tous')) : 'tous') + '" placeholder="tous  —  ou IDs: 1,2,3"></div>' +
+      '<p class="text-muted text-xs" style="margin-top:4px;">Entrez "tous" pour accès à tous les ateliers, ou les IDs séparés par des virgules (ex: 1,2,3)</p>';
+
+    var footer =
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="btn-save-user">Enregistrer</button>';
+
+    App.openModal(email ? 'Modifier l\'utilisateur' : 'Ajouter un utilisateur', body, footer);
+    setTimeout(function() {
+      document.getElementById('btn-save-user').addEventListener('click', function() { saveUser(email); });
+    }, 50);
+  }
+
+  function saveUser(existingEmail) {
+    var emailInput = document.getElementById('user-email-input').value.trim();
+    var roleId = document.getElementById('user-role-id').value;
+    var ateliersRaw = document.getElementById('user-ateliers').value.trim();
+
+    if (!emailInput || !roleId) { App.toast('Email et rôle requis.', 'error'); return; }
+
+    var ateliers = ateliersRaw === 'tous' ? 'tous' : ateliersRaw.split(',').map(function(x) { return parseInt(x.trim()); }).filter(Boolean);
+
+    var userObj = { email: emailInput, role_id: parseInt(roleId), ateliers_assignes: ateliers };
+    var btn = document.getElementById('btn-save-user');
+    UI.btnLoading(btn);
+
+    var fn = existingEmail ? 'updateUtilisateur' : 'addUtilisateur';
+    google.script.run
+      .withSuccessHandler(function() {
+        App.closeModal();
+        App.toast('Utilisateur enregistré.', 'success');
+        App.invalidateCache(['getUtilisateurs']); loadData();
+      })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      [fn](userObj);
+  }
+
+  function escHtml(str) {
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  // Méthodes publiques appelées depuis le HTML via onclick
+  return {
+    init: init,
+    _editRole: function(id) { openRoleModal(id); },
+    _deleteRole: function(id) {
+      UI.confirm('Supprimer ce rôle ?', function() {
+        google.script.run
+          .withSuccessHandler(function() { App.toast('Rôle supprimé.', 'success'); App.invalidateCache(['getRoles']); loadData(); })
+          .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+          .deleteRole(id);
+      });
+    },
+    _editUser: function(email) { openUserModal(email); },
+    _deleteUser: function(email) {
+      UI.confirm('Supprimer l\'utilisateur ' + email + ' ?', function() {
+        google.script.run
+          .withSuccessHandler(function() { App.toast('Utilisateur supprimé.', 'success'); App.invalidateCache(['getUtilisateurs']); loadData(); })
+          .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+          .deleteUtilisateur(email);
+      });
+    }
+  };
+})();
+</script>

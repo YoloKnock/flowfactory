@@ -1,0 +1,993 @@
+<script>
+// ============================================================
+// page-ateliers.html — Carte usine, flux de production, saisie opérateurs
+// Fonctionnalités :
+//   - Gestion multi-agences (chaque agence a son propre flux)
+//   - Drag & drop des postes pour organiser la carte
+//   - MSNs en cours visibles sur chaque noeud (vert = dans les temps, rouge = retard)
+//   - Validation de passage MSN pour les responsables d'atelier
+//   - CRUD des postes, liens et agences
+// ============================================================
+
+var PageAteliers = (function() {
+  'use strict';
+
+  // ─── Données ─────────────────────────────────────────────
+  var _agences = [], _ateliers = [], _liens = [], _suivi = [], _produits = [];
+
+  // Sélection agence courante (persiste entre navigations)
+  var _selectedAgenceId = null;
+  var _suiviCollapsed = false;
+
+  // Vues filtrées calculées dans renderAll()
+  var _filteredAteliers = [], _filteredLiens = [];
+
+  // ─── SVG ─────────────────────────────────────────────────
+  var _svgEl = null;
+  var NODE_W = 134, NODE_H = 74;
+
+  // ─── Mode lien ───────────────────────────────────────────
+  var _selecting  = false;
+  var _linkSource = null;
+
+  // ─── Drag & drop ─────────────────────────────────────────
+  var _dragging   = null;
+  var _dragOffset = { x: 0, y: 0 };
+  var _didDrag    = false;
+  var _lastMX     = 0, _lastMY = 0;
+  var _rafId      = null;
+
+  // ─── Init ────────────────────────────────────────────────
+
+  function init() {
+    var hasPerm = App.hasPermission('editer_ateliers');
+    var container = document.getElementById('page-container');
+
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Carte Usine</div>' +
+          '<div class="page-subtitle">Glissez les postes pour organiser votre flux de production</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;align-items:center;">' +
+          (hasPerm
+            ? '<button class="btn btn-secondary btn-sm" id="btn-link-mode">&#x2794; Lier deux postes</button>' +
+              '<button class="btn btn-primary" id="btn-add-atelier">+ Nouveau poste</button>'
+            : '') +
+          '<button class="btn btn-ghost btn-sm" id="btn-refresh" title="Rafraichir">&#x21BA;</button>' +
+        '</div>' +
+      '</div>' +
+
+      // Sélecteur d'agences
+      '<div id="agence-tabs" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;min-height:36px;"></div>' +
+
+      // Bandeau mode lien
+      '<div id="flux-hint" style="display:none;align-items:center;gap:12px;padding:10px 16px;' +
+        'background:rgba(14,165,233,0.08);border:1px solid rgba(14,165,233,0.25);' +
+        'border-radius:8px;margin-bottom:12px;font-size:12px;color:var(--accent);">' +
+        '<span>Cliquez sur le poste <strong>SOURCE</strong> puis sur le poste <strong>DESTINATION</strong></span>' +
+        '<button id="btn-cancel-link" style="background:none;border:1px solid var(--accent);' +
+          'color:var(--accent);border-radius:4px;padding:2px 10px;cursor:pointer;font-size:12px;">Annuler</button>' +
+      '</div>' +
+
+      // Canvas SVG
+      '<div class="card" style="margin-bottom:20px;">' +
+        '<div style="overflow:auto;">' +
+          '<svg id="flux-canvas" style="display:block;width:100%;min-height:220px;"></svg>' +
+        '</div>' +
+        '<div style="padding:6px 12px;font-size:11px;color:var(--text-muted);border-top:1px solid var(--border);">' +
+          (hasPerm ? 'Glissez pour repositionner · Cliquez sur un poste pour modifier · Cliquez sur une flèche pour modifier le lien' : 'Vue en lecture seule') +
+        '</div>' +
+      '</div>' +
+
+      // Section "En cours par poste" (masquée si vide)
+      '<div class="card" id="suivi-card" style="margin-bottom:20px;display:none;">' +
+        '<div class="card-header">' +
+          '<div class="card-title">Production en cours par poste</div>' +
+          '<button class="btn btn-ghost btn-sm" id="btn-suivi-toggle" onclick="PageAteliers._toggleSuivi()" style="font-size:11px;">Masquer</button>' +
+        '</div>' +
+        '<div id="suivi-grid"></div>' +
+      '</div>' +
+
+      // Tableau admin des postes
+      (hasPerm
+        ? '<div class="card">' +
+            '<div class="card-header"><div class="card-title">Gestion des postes</div></div>' +
+            '<div id="ateliers-table">' + UI.spinner() + '</div>' +
+          '</div>'
+        : '');
+
+    _svgEl = document.getElementById('flux-canvas');
+
+    if (hasPerm) {
+      document.getElementById('btn-add-atelier').addEventListener('click', function() { openAtelierModal(null); });
+      document.getElementById('btn-link-mode').addEventListener('click', startLinkMode);
+    }
+    document.getElementById('btn-refresh').addEventListener('click', loadData);
+
+    document.addEventListener('mousemove', _onDocMouseMove);
+    document.addEventListener('mouseup',   _onDocMouseUp);
+
+    loadData();
+  }
+
+  function destroy() {
+    document.removeEventListener('mousemove', _onDocMouseMove);
+    document.removeEventListener('mouseup',   _onDocMouseUp);
+    _dragging = null;
+  }
+
+  // ─── Chargement données ───────────────────────────────────
+
+  function loadData() {
+    var pending = 5;
+    function done() { if (--pending === 0) renderAll(); }
+    function fail(e) { App.toast(e.message, 'error'); }
+    App.cachedRun('getAgences',  function(d) { _agences  = d; done(); }, fail);
+    App.cachedRun('getAteliers', function(d) { _ateliers = d; done(); }, fail);
+    App.cachedRun('getLiens',    function(d) { _liens    = d; done(); }, fail);
+    App.cachedRun('getSuivi',    function(d) { _suivi    = d; done(); }, fail);
+    App.cachedRun('getProduits', function(d) { _produits = d; done(); }, fail);
+  }
+
+  function renderAll() {
+    // Valide la sélection d'agence courante
+    if (_agences.length) {
+      var found = _agences.find(function(a) { return parseInt(a.id) === _selectedAgenceId; });
+      if (!found) _selectedAgenceId = parseInt(_agences[0].id);
+    } else {
+      _selectedAgenceId = null;
+    }
+
+    // Calcule les vues filtrées (filtre strict par agence_id — résolu côté serveur)
+    if (_selectedAgenceId !== null) {
+      _filteredAteliers = _ateliers.filter(function(a) {
+        return parseInt(a.agence_id) === _selectedAgenceId;
+      });
+    } else {
+      _filteredAteliers = _ateliers; // pas de filtre si aucune agence
+    }
+    var filteredIds = _filteredAteliers.map(function(a) { return parseInt(a.id); });
+    _filteredLiens = _liens.filter(function(l) {
+      return filteredIds.indexOf(parseInt(l.atelier_source_id)) !== -1 &&
+             filteredIds.indexOf(parseInt(l.atelier_destination_id)) !== -1;
+    });
+
+    renderAgenceTabs();
+    renderFlux();
+    renderSuiviGrid();
+    if (App.hasPermission('editer_ateliers')) renderAteliersTable();
+  }
+
+  // ─── Onglets agences ──────────────────────────────────────
+
+  function renderAgenceTabs() {
+    var el = document.getElementById('agence-tabs');
+    if (!el) return;
+    var hasConfig = App.hasPermission('configurer_usine');
+
+    if (!_agences.length) {
+      el.innerHTML = hasConfig
+        ? '<div style="font-size:13px;color:var(--text-muted);display:flex;align-items:center;gap:10px;">' +
+          'Aucune agence configurée. ' +
+          '<button class="btn btn-primary btn-sm" onclick="PageAteliers._newAgence()">+ Créer une agence</button>' +
+          '</div>'
+        : '<div style="font-size:13px;color:var(--text-muted);">Aucune agence configurée.</div>';
+      return;
+    }
+
+    var html = '';
+    _agences.forEach(function(agence) {
+      var isActive = parseInt(agence.id) === _selectedAgenceId;
+      var col = agence.couleur || '#3B82F6';
+      html +=
+        '<div style="display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:20px;' +
+        'background:' + col + (isActive ? '30' : '14') + ';' +
+        'border:2px solid ' + col + (isActive ? '' : '66') + ';' +
+        'cursor:pointer;font-weight:' + (isActive ? '700' : '500') + ';font-size:13px;color:' + col + ';' +
+        'transition:all 0.15s;" onclick="PageAteliers._selectAgence(' + agence.id + ')">' +
+        esc(agence.nom) +
+        (hasConfig
+          ? '&nbsp;<span onclick="event.stopPropagation();PageAteliers._editAgence(' + agence.id + ')" ' +
+            'title="Modifier l\'agence" style="cursor:pointer;opacity:0.65;font-size:11px;line-height:1;">&#9998;</span>'
+          : '') +
+        '</div>';
+    });
+
+    if (hasConfig) {
+      html += '<button class="btn btn-ghost btn-sm" onclick="PageAteliers._newAgence()" ' +
+        'style="border-radius:20px;font-size:12px;">+ Agence</button>';
+    }
+
+    el.innerHTML = html;
+  }
+
+  // ─── Modal agence ────────────────────────────────────────
+
+  function openAgenceModal(agence) {
+    var body =
+      '<div class="form-row">' +
+        '<div class="form-group" style="flex:2;">' +
+          '<label class="form-label">Nom de l\'agence *</label>' +
+          '<input type="text" id="ag-nom" class="form-input" value="' + (agence ? esc(agence.nom) : '') + '" placeholder="ex: Site de Méaulte, Atelier Nord…">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Couleur</label>' +
+          '<input type="color" id="ag-couleur" class="form-input" value="' + (agence ? agence.couleur : '#3B82F6') + '" style="height:42px;padding:4px;cursor:pointer;">' +
+        '</div>' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--text-muted);margin-top:-8px;">' +
+        'Chaque agence dispose de son propre flux de production indépendant.' +
+      '</div>';
+
+    var footer =
+      (agence
+        ? '<button class="btn btn-danger btn-sm" id="ag-delete">Supprimer l\'agence</button>' +
+          '<div style="flex:1;"></div>'
+        : '') +
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="ag-save">Enregistrer</button>';
+
+    App.openModal(agence ? 'Modifier l\'agence' : 'Nouvelle agence', body, footer);
+
+    setTimeout(function() {
+      document.getElementById('ag-save').addEventListener('click', function() {
+        saveAgence(agence ? agence.id : null);
+      });
+      if (agence) {
+        document.getElementById('ag-delete').addEventListener('click', function() {
+          App.closeModal();
+          UI.confirm(
+            'Supprimer l\'agence "' + esc(agence.nom) + '" ?\n\nLes postes de cette agence ne seront pas supprimés mais ne seront plus assignés.',
+            function() {
+              google.script.run
+                .withSuccessHandler(function() {
+                  App.toast('Agence supprimée.', 'success');
+                  if (_selectedAgenceId === parseInt(agence.id)) _selectedAgenceId = null;
+                  App.invalidateCache(['getAgences']);
+                  loadData();
+                })
+                .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+                .deleteAgence(agence.id);
+            }
+          );
+        });
+      }
+    }, 50);
+  }
+
+  function saveAgence(id) {
+    var nom = document.getElementById('ag-nom').value.trim();
+    if (!nom) { App.toast('Le nom est requis.', 'error'); return; }
+    var btn = document.getElementById('ag-save');
+    UI.btnLoading(btn);
+    var obj = { id: id, nom: nom, couleur: document.getElementById('ag-couleur').value };
+    google.script.run
+      .withSuccessHandler(function(r) {
+        App.closeModal();
+        App.toast('Agence enregistrée.', 'success');
+        if (!id && r.id) _selectedAgenceId = parseInt(r.id);
+        App.invalidateCache(['getAgences']);
+        loadData();
+      })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      [id ? 'updateAgence' : 'addAgence'](obj);
+  }
+
+  // ─── Drag & drop ─────────────────────────────────────────
+
+  function _svgPoint(clientX, clientY) {
+    if (!_svgEl || !document.contains(_svgEl)) return { x: 0, y: 0 };
+    var pt = _svgEl.createSVGPoint();
+    pt.x = clientX; pt.y = clientY;
+    return pt.matrixTransform(_svgEl.getScreenCTM().inverse());
+  }
+
+  function _onDocMouseMove(e) {
+    if (!_dragging) return;
+    if (!_svgEl || !document.contains(_svgEl)) { _dragging = null; return; }
+    _lastMX = e.clientX; _lastMY = e.clientY;
+    if (_rafId) return;
+    _rafId = requestAnimationFrame(function() {
+      _rafId = null;
+      if (!_dragging) return;
+      var p  = _svgPoint(_lastMX, _lastMY);
+      var nx = Math.max(4, Math.round(p.x - _dragOffset.x));
+      var ny = Math.max(4, Math.round(p.y - _dragOffset.y));
+      if (nx !== parseInt(_dragging.position_x) || ny !== parseInt(_dragging.position_y)) {
+        _didDrag = true;
+        _dragging.position_x = nx;
+        _dragging.position_y = ny;
+        renderFlux();
+      }
+    });
+  }
+
+  function _onDocMouseUp() {
+    if (!_dragging) return;
+    var a = _dragging;
+    _dragging = null;
+    if (_didDrag) {
+      google.script.run
+        .withSuccessHandler(function() {})
+        .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+        .updateAtelierPosition(a.id, a.position_x, a.position_y);
+    }
+    _didDrag = false; // toujours réinitialiser pour ne pas bloquer le mode lien
+  }
+
+  // ─── Carte SVG ───────────────────────────────────────────
+
+  function getEnCoursAt(atelierId) {
+    var today = new Date(); today.setHours(0, 0, 0, 0);
+    var atelier = _ateliers.find(function(a) { return parseInt(a.id) === parseInt(atelierId); });
+    var temps = atelier ? parseFloat(atelier.temps_previsionnel_jours) || 1 : 1;
+    var planning = App.parsePlanning(atelier ? atelier.jours_travail : null);
+    return _suivi
+      .filter(function(s) {
+        return parseInt(s.atelier_id) === parseInt(atelierId) && s.statut === 'en_cours';
+      })
+      .map(function(s) {
+        var p = _produits.find(function(p) { return parseInt(p.id) === parseInt(s.produit_id); });
+        var debut = s.date_debut ? new Date(s.date_debut) : null;
+        var finPrev = debut ? App.addJoursOuvres(debut, temps, planning) : null;
+        return {
+          id:        s.id,
+          label:     p ? p.numero_serie : ('MSN-' + s.produit_id),
+          variante:  p ? (p.variante || '') : '',
+          isLate:    !!(finPrev && finPrev < today),
+          date_debut: s.date_debut
+        };
+      });
+  }
+
+  function renderFlux() {
+    if (!_svgEl || !document.contains(_svgEl)) return;
+    _svgEl.innerHTML = '';
+    var unite = (App.getState().config || {}).unite_temps || 'j';
+
+    if (!_filteredAteliers.length) {
+      // Message vide si l'agence n'a pas encore de postes
+      var fo = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
+      fo.setAttribute('x', 20); fo.setAttribute('y', 20);
+      fo.setAttribute('width', 400); fo.setAttribute('height', 80);
+      fo.innerHTML = '<div xmlns="http://www.w3.org/1999/xhtml" style="font-size:13px;color:#64748b;padding:20px;">' +
+        'Aucun poste dans cette agence. Cliquez sur "+ Nouveau poste" pour commencer.' +
+        '</div>';
+      _svgEl.setAttribute('viewBox', '0 0 440 120');
+      _svgEl.style.height = '120px';
+      _svgEl.appendChild(fo);
+      return;
+    }
+
+    var maxX = 280, maxY = 180;
+    _filteredAteliers.forEach(function(a) {
+      var x = parseInt(a.position_x) || 0;
+      var y = parseInt(a.position_y) || 0;
+      if (x + NODE_W + 30 > maxX) maxX = x + NODE_W + 30;
+      if (y + NODE_H + 30 > maxY) maxY = y + NODE_H + 30;
+    });
+    _svgEl.setAttribute('viewBox', '0 0 ' + maxX + ' ' + maxY);
+    var svgW = _svgEl.clientWidth || 800;
+    _svgEl.style.height = Math.max(220, Math.round(maxY * svgW / maxX)) + 'px';
+
+    var ns = 'http://www.w3.org/2000/svg';
+
+    var defs = document.createElementNS(ns, 'defs');
+    defs.innerHTML =
+      '<marker id="arr" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">' +
+        '<path d="M0,0 L0,6 L8,3 z" fill="#475569"/>' +
+      '</marker>';
+    _svgEl.appendChild(defs);
+
+    // ── Liens ─────────────────────────────────────────────
+    _filteredLiens.forEach(function(lien) {
+      var src = _filteredAteliers.find(function(a) { return parseInt(a.id) === parseInt(lien.atelier_source_id); });
+      var dst = _filteredAteliers.find(function(a) { return parseInt(a.id) === parseInt(lien.atelier_destination_id); });
+      if (!src || !dst) return;
+
+      var x1 = (parseInt(src.position_x) || 0) + NODE_W;
+      var y1 = (parseInt(src.position_y) || 0) + NODE_H / 2;
+      var x2 = parseInt(dst.position_x) || 0;
+      var y2 = (parseInt(dst.position_y) || 0) + NODE_H / 2;
+      var cx = Math.max(20, Math.abs(x2 - x1) * 0.45);
+
+      var d = 'M' + x1 + ',' + y1 + ' C' + (x1 + cx) + ',' + y1 + ' ' + (x2 - cx) + ',' + y2 + ' ' + x2 + ',' + y2;
+
+      if (App.hasPermission('editer_ateliers')) {
+        var hit = document.createElementNS(ns, 'path');
+        hit.setAttribute('d', d);
+        hit.setAttribute('fill', 'none');
+        hit.setAttribute('stroke', 'transparent');
+        hit.setAttribute('stroke-width', '14');
+        hit.style.cursor = 'pointer';
+        hit.addEventListener('click', (function(l) {
+          return function() { openLienModal(l); };
+        })(lien));
+        _svgEl.appendChild(hit);
+      }
+
+      var path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', '#334155');
+      path.setAttribute('stroke-width', '1.5');
+      path.setAttribute('marker-end', 'url(#arr)');
+      _svgEl.appendChild(path);
+
+      if (parseFloat(lien.temps_transfert_jours) > 0) {
+        var lbl = mkText((x1 + x2) / 2, (y1 + y2) / 2 - 5,
+          App.daysToUnit(lien.temps_transfert_jours, unite) + App.unitLabel(unite), 9, '400', '#475569', 'middle');
+        _svgEl.appendChild(lbl);
+      }
+    });
+
+    // ── Noeuds ───────────────────────────────────────────
+    _filteredAteliers.forEach(function(atelier) {
+      var x   = parseInt(atelier.position_x) || 0;
+      var y   = parseInt(atelier.position_y) || 0;
+      var col = atelier.couleur || '#3B82F6';
+
+      var msns      = getEnCoursAt(atelier.id);
+      var hasLate   = msns.some(function(m) { return m.isLate; });
+      var statusCol = msns.length ? (hasLate ? '#ef4444' : '#10b981') : null;
+
+      var isDrag = _dragging   && parseInt(_dragging.id)   === parseInt(atelier.id);
+      var isSrc  = _linkSource && parseInt(_linkSource.id) === parseInt(atelier.id);
+
+      var g = document.createElementNS(ns, 'g');
+      g.setAttribute('data-id', atelier.id);
+
+      var rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', x); rect.setAttribute('y', y);
+      rect.setAttribute('width', NODE_W); rect.setAttribute('height', NODE_H);
+      rect.setAttribute('rx', 10);
+      rect.setAttribute('fill', col + (isDrag ? '33' : '18'));
+      rect.setAttribute('stroke', col + (isDrag || isSrc ? '' : '99'));
+      rect.setAttribute('stroke-width', (isDrag || isSrc) ? '2.5' : '1.5');
+      if (isDrag) rect.setAttribute('filter', 'drop-shadow(0 4px 6px rgba(0,0,0,0.4))');
+      g.appendChild(rect);
+
+      g.appendChild(mkText(x + NODE_W / 2, y + 17, atelier.nom, 11, '700', '#f1f5f9', 'middle'));
+      g.appendChild(mkText(x + NODE_W / 2, y + 29,
+        App.daysToUnit(atelier.temps_previsionnel_jours, unite) + App.unitLabel(unite) +
+        '  ·  ' + (atelier.equipe || '—') + '  ·  ' + (atelier.effectif || '—') + ' pers.',
+        9, '400', '#64748b', 'middle'));
+
+      if (msns.length > 0) {
+        var sep = document.createElementNS(ns, 'line');
+        sep.setAttribute('x1', x + 8);   sep.setAttribute('y1', y + 36);
+        sep.setAttribute('x2', x + NODE_W - 8); sep.setAttribute('y2', y + 36);
+        sep.setAttribute('stroke', col + '44'); sep.setAttribute('stroke-width', '0.5');
+        g.appendChild(sep);
+
+        var visible = msns.slice(0, 3);
+        var labelTxt = visible.map(function(m) {
+          return m.label.replace(/^[A-Za-z]+-?0*/, '');
+        }).join('  ');
+        if (msns.length > 3) labelTxt += '  +' + (msns.length - 3);
+        g.appendChild(mkText(x + NODE_W / 2, y + 50, labelTxt, 8, '600',
+          hasLate ? '#f87171' : '#34d399', 'middle'));
+
+        var dot = document.createElementNS(ns, 'circle');
+        dot.setAttribute('cx', x + NODE_W - 9); dot.setAttribute('cy', y + 9);
+        dot.setAttribute('r', 7); dot.setAttribute('fill', statusCol);
+        g.appendChild(dot);
+        g.appendChild(mkText(x + NODE_W - 9, y + 12, String(msns.length), 7, '700', '#fff', 'middle'));
+      }
+
+      var title = document.createElementNS(ns, 'title');
+      var tipLines = [atelier.nom, atelier.temps_previsionnel_jours + ' jours · ' + atelier.equipe + ' · ' + atelier.effectif + ' pers.'];
+      if (msns.length) {
+        tipLines.push(''); tipLines.push('En cours :');
+        msns.forEach(function(m) { tipLines.push('  ' + m.label + (m.isLate ? ' (retard)' : '')); });
+      } else {
+        tipLines.push('Aucun MSN en cours');
+      }
+      title.textContent = tipLines.join('\n');
+      g.appendChild(title);
+
+      g.addEventListener('mousedown', (function(a) {
+        return function(e) {
+          if (_selecting || !App.hasPermission('editer_ateliers')) return;
+          e.preventDefault(); e.stopPropagation();
+          _dragging = a;
+          _didDrag  = false;
+          var p = _svgPoint(e.clientX, e.clientY);
+          _dragOffset.x = p.x - (parseInt(a.position_x) || 0);
+          _dragOffset.y = p.y - (parseInt(a.position_y) || 0);
+        };
+      })(atelier));
+
+      g.addEventListener('click', (function(a) {
+        return function() {
+          if (_didDrag && !_selecting) return; // ignorer si drag, sauf en mode lien
+          if (_selecting) { onLinkNodeClick(a); return; }
+          if (App.hasPermission('editer_ateliers')) openAtelierModal(a);
+        };
+      })(atelier));
+
+      if (_selecting) g.style.cursor = 'crosshair';
+      else if (App.hasPermission('editer_ateliers')) g.style.cursor = 'pointer';
+
+      _svgEl.appendChild(g);
+    });
+  }
+
+  function mkText(x, y, txt, size, weight, fill, anchor) {
+    var t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    if (anchor) t.setAttribute('text-anchor', anchor);
+    t.setAttribute('font-size', size);
+    t.setAttribute('font-weight', weight || '400');
+    t.setAttribute('fill', fill || '#f1f5f9');
+    t.textContent = txt;
+    return t;
+  }
+
+  // ─── Mode création de lien ───────────────────────────────
+
+  function startLinkMode() {
+    _selecting  = true;
+    _linkSource = null;
+    var hint = document.getElementById('flux-hint');
+    if (hint) hint.style.display = 'flex';
+    document.getElementById('btn-cancel-link').addEventListener('click', cancelLinkMode);
+    renderFlux();
+  }
+
+  function cancelLinkMode() {
+    _selecting  = false;
+    _linkSource = null;
+    var hint = document.getElementById('flux-hint');
+    if (hint) hint.style.display = 'none';
+    renderFlux();
+  }
+
+  function onLinkNodeClick(atelier) {
+    if (!_linkSource) {
+      _linkSource = atelier;
+      renderFlux();
+    } else if (_linkSource.id !== atelier.id) {
+      google.script.run
+        .withSuccessHandler(function(r) {
+          App.toast(r.success ? 'Lien créé.' : r.message, r.success ? 'success' : 'info');
+          if (r.success) {
+            App.invalidateCache(['getLiens']);
+            _liens.push({ atelier_source_id: _linkSource.id, atelier_destination_id: atelier.id, temps_transfert_jours: 0.5 });
+          }
+          cancelLinkMode();
+          renderAll();
+        })
+        .withFailureHandler(function(e) { App.toast(e.message, 'error'); cancelLinkMode(); })
+        .addLien({ atelier_source_id: _linkSource.id, atelier_destination_id: atelier.id, temps_transfert_jours: 0.5 });
+    }
+  }
+
+  // ─── Grille "En cours par poste" ─────────────────────────
+
+  function renderSuiviGrid() {
+    var el = document.getElementById('suivi-grid');
+    if (!el) return;
+
+    var today = new Date(); today.setHours(0, 0, 0, 0);
+    var canValidate = App.hasPermission('valider_passages');
+    var unite = (App.getState().config || {}).unite_temps || 'j';
+
+    var byAtelier = {};
+    _suivi.filter(function(s) { return s.statut === 'en_cours'; }).forEach(function(s) {
+      var aid = String(s.atelier_id);
+      if (!byAtelier[aid]) byAtelier[aid] = [];
+      byAtelier[aid].push(s);
+    });
+
+    var actifs = _filteredAteliers.filter(function(a) { return byAtelier[String(a.id)]; });
+    var card = document.getElementById('suivi-card');
+    if (!actifs.length) {
+      if (card) card.style.display = 'none';
+      return;
+    }
+    if (card) {
+      card.style.display = '';
+      var grid = document.getElementById('suivi-grid');
+      var btn  = document.getElementById('btn-suivi-toggle');
+      if (grid) grid.style.display = _suiviCollapsed ? 'none' : '';
+      if (btn)  btn.textContent = _suiviCollapsed ? 'Afficher' : 'Masquer';
+    }
+
+    var html = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;padding:4px;">';
+
+    actifs.forEach(function(atelier) {
+      var rows = byAtelier[String(atelier.id)];
+      var col  = atelier.couleur || '#3B82F6';
+      var temps = parseFloat(atelier.temps_previsionnel_jours) || 1;
+      var planning = App.parsePlanning(atelier.jours_travail);
+
+      html +=
+        '<div style="border-radius:10px;overflow:hidden;border:1px solid ' + col + '44;">' +
+        '<div style="background:' + col + '22;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid ' + col + '33;">' +
+          '<span style="font-weight:700;font-size:13px;color:' + col + ';">' + esc(atelier.nom) + '</span>' +
+          '<span style="font-size:11px;color:var(--text-muted);">' + App.daysToUnit(temps, unite) + App.unitLabel(unite) + ' prév.</span>' +
+        '</div>' +
+        '<div style="padding:8px 14px;display:flex;flex-direction:column;gap:10px;">';
+
+      rows.forEach(function(s) {
+        var p = _produits.find(function(p) { return parseInt(p.id) === parseInt(s.produit_id); });
+        var debut = s.date_debut ? new Date(s.date_debut) : null;
+        var finPrev = debut ? App.addJoursOuvres(debut, temps, planning) : null;
+        var isLate  = !!(finPrev && finPrev < today);
+        var joursP  = debut ? Math.round((today - debut) / 86400000) : 0;
+        var retardJ = (isLate && finPrev) ? Math.round((today - finPrev) / 86400000) : 0;
+        var avanceJ = (!isLate && finPrev) ? Math.round((finPrev - today) / 86400000) : 0;
+
+        html +=
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+          '<div>' +
+            '<div style="font-size:13px;font-weight:600;">' +
+              esc(p ? p.numero_serie : '—') +
+              (p && p.variante ? ' <span style="font-size:11px;color:var(--text-muted);font-weight:400;">' + esc(p.variante) + '</span>' : '') +
+            '</div>' +
+            '<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">' +
+              'Depuis ' + App.formatDate(s.date_debut) + ' &middot; ' + joursP + 'j' +
+              (isLate
+                ? ' &middot; <span style="color:#ef4444;font-weight:600;">+' + App.daysToUnit(retardJ, unite) + App.unitLabel(unite) + ' retard</span>'
+                : ' &middot; <span style="color:#10b981;">&#9650; ' + App.daysToUnit(avanceJ, unite) + App.unitLabel(unite) + ' d\'avance</span>') +
+            '</div>' +
+          '</div>' +
+          (canValidate
+            ? '<button class="btn btn-primary btn-sm" onclick="PageAteliers._val(' + s.id + ')" ' +
+              'title="Valider le passage de ce MSN au poste suivant">&#10003; Valider</button>'
+            : '') +
+          '</div>';
+      });
+
+      html += '</div></div>';
+    });
+
+    html += '</div>';
+    el.innerHTML = html;
+  }
+
+  // ─── Tableau gestion ateliers (admin) ─────────────────────
+
+  function renderAteliersTable() {
+    var el = document.getElementById('ateliers-table');
+    if (!el) return;
+    var unite = (App.getState().config || {}).unite_temps || 'j';
+
+    if (!_filteredAteliers.length) {
+      el.innerHTML = UI.emptyState('Aucun poste dans cette agence. Créez-en un avec "+ Nouveau poste".');
+      return;
+    }
+
+    var html = '<table><thead><tr><th>Nom</th><th>Temps prévu</th><th>Équipe</th><th>Effectif</th><th></th></tr></thead><tbody>';
+    _filteredAteliers.forEach(function(a) {
+      html +=
+        '<tr>' +
+        '<td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;' +
+          'background:' + (a.couleur || '#3B82F6') + ';margin-right:8px;vertical-align:middle;"></span>' +
+          esc(a.nom) + '</td>' +
+        '<td>' + App.daysToUnit(a.temps_previsionnel_jours, unite) + ' ' + App.unitLabel(unite) + '</td>' +
+        '<td>' + esc(a.equipe || '—') + '</td>' +
+        '<td>' + (a.effectif || '—') + '</td>' +
+        '<td style="text-align:right;">' +
+          '<button class="btn btn-ghost btn-sm" onclick="PageAteliers._edit(' + a.id + ')">Modifier</button> ' +
+          '<button class="btn btn-danger btn-sm" onclick="PageAteliers._del(' + a.id + ')">Supprimer</button>' +
+        '</td>' +
+        '</tr>';
+    });
+    html += '</tbody></table>';
+    el.innerHTML = html;
+  }
+
+  // ─── Modal modification lien ─────────────────────────────
+
+  function openLienModal(lien) {
+    var src = _filteredAteliers.find(function(a) { return parseInt(a.id) === parseInt(lien.atelier_source_id); });
+    var dst = _filteredAteliers.find(function(a) { return parseInt(a.id) === parseInt(lien.atelier_destination_id); });
+    var srcCol = src ? (src.couleur || '#3B82F6') : '#3B82F6';
+    var dstCol = dst ? (dst.couleur || '#10B981') : '#10B981';
+    var unite  = (App.getState().config || {}).unite_temps || 'j';
+    var ul     = App.unitLabel(unite);
+    var currentVal = App.daysToUnit(parseFloat(lien.temps_transfert_jours) || 0, unite);
+    var stepVal = (unite === 'j') ? '0.5' : (unite === 'h') ? '1' : '15';
+
+    var body =
+      '<div style="display:flex;align-items:center;gap:10px;padding:12px 14px;background:var(--bg-base);border-radius:8px;margin-bottom:16px;">' +
+        '<span style="padding:4px 10px;background:' + srcCol + '22;border:1px solid ' + srcCol + '55;border-radius:6px;font-weight:600;font-size:13px;color:' + srcCol + ';">' + esc(src ? src.nom : '?') + '</span>' +
+        '<span style="color:var(--text-muted);font-size:16px;">→</span>' +
+        '<span style="padding:4px 10px;background:' + dstCol + '22;border:1px solid ' + dstCol + '55;border-radius:6px;font-weight:600;font-size:13px;color:' + dstCol + ';">' + esc(dst ? dst.nom : '?') + '</span>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">Temps de transfert (' + ul + ')</label>' +
+        '<input type="number" id="lien-temps" class="form-input" value="' + currentVal + '" min="0" step="' + stepVal + '">' +
+        '<div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Délai de transit ou d\'attente entre les deux postes (manutention, transport, stabilisation…)</div>' +
+      '</div>';
+
+    var footer =
+      '<button class="btn btn-danger btn-sm" id="lien-delete">Supprimer le lien</button>' +
+      '<div style="flex:1;"></div>' +
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="lien-save">Enregistrer</button>';
+
+    App.openModal('Modifier le lien', body, footer);
+
+    setTimeout(function() {
+      document.getElementById('lien-delete').addEventListener('click', function() {
+        App.closeModal();
+        UI.confirm('Supprimer le lien ' + esc(src ? src.nom : '?') + ' → ' + esc(dst ? dst.nom : '?') + ' ?', function() {
+          google.script.run
+            .withSuccessHandler(function() {
+              App.toast('Lien supprimé.', 'success');
+              App.invalidateCache(['getLiens']);
+              _liens = _liens.filter(function(l) {
+                return !(parseInt(l.atelier_source_id) === parseInt(lien.atelier_source_id) &&
+                         parseInt(l.atelier_destination_id) === parseInt(lien.atelier_destination_id));
+              });
+              renderAll();
+            })
+            .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+            .deleteLien(lien.atelier_source_id, lien.atelier_destination_id);
+        });
+      });
+
+      document.getElementById('lien-save').addEventListener('click', function() {
+        var rawVal = parseFloat(document.getElementById('lien-temps').value) || 0;
+        var temps  = App.unitToDays(rawVal, (App.getState().config || {}).unite_temps || 'j');
+        var btn = document.getElementById('lien-save');
+        UI.btnLoading(btn);
+        google.script.run
+          .withSuccessHandler(function(r) {
+            App.closeModal();
+            App.toast(r.success ? 'Lien mis à jour.' : (r.message || 'Erreur.'), r.success ? 'success' : 'error');
+            if (r.success) {
+              App.invalidateCache(['getLiens']);
+              for (var i = 0; i < _liens.length; i++) {
+                if (parseInt(_liens[i].atelier_source_id) === parseInt(lien.atelier_source_id) &&
+                    parseInt(_liens[i].atelier_destination_id) === parseInt(lien.atelier_destination_id)) {
+                  _liens[i] = Object.assign({}, _liens[i], { temps_transfert_jours: temps });
+                  break;
+                }
+              }
+              renderAll();
+            }
+          })
+          .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+          .updateLienTransfert(lien.atelier_source_id, lien.atelier_destination_id, temps);
+      });
+    }, 50);
+  }
+
+  // ─── Modal ajout/modification poste ──────────────────────
+
+  function openAtelierModal(atelier) {
+    var unite = (App.getState().config || {}).unite_temps || 'j';
+    var ul = App.unitLabel(unite);
+    var currentVal = atelier ? App.daysToUnit(atelier.temps_previsionnel_jours, unite) : App.daysToUnit(1, unite);
+    var stepVal = (unite === 'j') ? '0.5' : (unite === 'h') ? '1' : (unite === 'min') ? '30' : '60';
+    var minVal  = (unite === 'j') ? '0.5' : '1';
+
+    var planning = {'1':'1/8','2':'1/8','3':'1/8','4':'1/8','5':'1/8','6':'','0':''};
+    if (atelier && atelier.jours_travail) {
+      try { planning = JSON.parse(atelier.jours_travail); } catch(e) {}
+    }
+    var JOURS = [
+      {key:'1',label:'Lun'},{key:'2',label:'Mar'},{key:'3',label:'Mer'},
+      {key:'4',label:'Jeu'},{key:'5',label:'Ven'},{key:'6',label:'Sam'},{key:'0',label:'Dim'}
+    ];
+    var SHIFT_OPTS = [
+      {v:'1/8',l:'1/8 · 8h'},
+      {v:'2/8',l:'2/8 · 16h'},
+      {v:'3/8',l:'3/8 · 24h'}
+    ];
+
+    var planGrid = '<div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:8px;">Planning hebdomadaire</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px;">';
+    JOURS.forEach(function(j) {
+      var shift = planning[j.key] !== undefined ? planning[j.key] : '';
+      var active = !!shift;
+      var shiftSelHtml = SHIFT_OPTS.map(function(s) {
+        return '<option value="' + s.v + '"' + (shift === s.v ? ' selected' : '') + '>' + s.l + '</option>';
+      }).join('');
+      planGrid +=
+        '<div id="at-day-box-' + j.key + '" style="text-align:center;border-radius:8px;padding:7px 4px;' +
+          'border:1px solid ' + (active ? 'rgba(14,165,233,0.4)' : 'var(--border)') + ';' +
+          'background:' + (active ? 'rgba(14,165,233,0.06)' : 'var(--bg-base)') + ';">' +
+          '<div style="font-size:11px;font-weight:700;color:' + (active ? 'var(--accent)' : 'var(--text-muted)') + ';margin-bottom:5px;">' + j.label + '</div>' +
+          '<input type="checkbox" class="at-day-cb" data-day="' + j.key + '"' + (active ? ' checked' : '') + ' style="margin-bottom:5px;cursor:pointer;">' +
+          '<div class="at-shift-wrap-' + j.key + '" style="display:' + (active ? 'block' : 'none') + ';margin-top:4px;">' +
+            '<select class="at-shift-sel" data-day="' + j.key + '" style="width:100%;font-size:10px;padding:2px;border-radius:4px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);">' + shiftSelHtml + '</select>' +
+          '</div>' +
+        '</div>';
+    });
+    planGrid += '</div>';
+
+    var body =
+      '<div class="form-row">' +
+        '<div class="form-group" style="flex:2;">' +
+          '<label class="form-label">Nom du poste *</label>' +
+          '<input type="text" id="at-nom" class="form-input" value="' + (atelier ? esc(atelier.nom) : '') + '" placeholder="ex: Tôlerie, Assemblage…">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Couleur</label>' +
+          '<input type="color" id="at-couleur" class="form-input" value="' + (atelier ? atelier.couleur : '#3B82F6') + '" style="height:42px;padding:4px;cursor:pointer;">' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="form-group">' +
+          '<label class="form-label">Temps de travail par produit (' + ul + ')</label>' +
+          '<input type="number" id="at-temps" class="form-input" value="' + currentVal + '" min="' + minVal + '" step="' + stepVal + '">' +
+          '<div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Temps total de traitement d\'un produit à ce poste.</div>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label">Effectif (personnes)</label>' +
+          '<input type="number" id="at-effectif" class="form-input" value="' + (atelier ? atelier.effectif : '5') + '" min="1">' +
+        '</div>' +
+      '</div>' +
+      '<div class="form-group" style="margin-top:4px;">' + planGrid + '</div>';
+
+    // Footer : bouton supprimer uniquement en mode édition
+    var footer =
+      (atelier
+        ? '<button class="btn btn-danger btn-sm" id="at-delete">Supprimer le poste</button>' +
+          '<div style="flex:1;"></div>'
+        : '') +
+      '<button class="btn btn-secondary" onclick="App.closeModal()">Annuler</button>' +
+      '<button class="btn btn-primary" id="at-save">Enregistrer</button>';
+
+    App.openModal(
+      atelier ? ('Modifier — ' + esc(atelier.nom)) : 'Nouveau poste',
+      body,
+      footer,
+      true
+    );
+
+    setTimeout(function() {
+      document.querySelectorAll('.at-day-cb').forEach(function(cb) {
+        cb.addEventListener('change', function() {
+          var day = this.getAttribute('data-day');
+          var wrap = document.querySelector('.at-shift-wrap-' + day);
+          var box  = document.getElementById('at-day-box-' + day);
+          if (this.checked) {
+            if (wrap) wrap.style.display = 'block';
+            if (box) { box.style.border = '1px solid rgba(14,165,233,0.4)'; box.style.background = 'rgba(14,165,233,0.06)'; }
+            var lbl = box ? box.querySelector('div') : null;
+            if (lbl) lbl.style.color = 'var(--accent)';
+          } else {
+            if (wrap) wrap.style.display = 'none';
+            if (box) { box.style.border = '1px solid var(--border)'; box.style.background = 'var(--bg-base)'; }
+            var lbl2 = box ? box.querySelector('div') : null;
+            if (lbl2) lbl2.style.color = 'var(--text-muted)';
+          }
+        });
+      });
+
+      document.getElementById('at-save').addEventListener('click', function() {
+        saveAtelier(atelier ? atelier.id : null);
+      });
+
+      // Bouton supprimer dans le modal (mode édition uniquement)
+      if (atelier) {
+        document.getElementById('at-delete').addEventListener('click', function() {
+          App.closeModal();
+          PageAteliers._del(atelier.id);
+        });
+      }
+    }, 50);
+  }
+
+  function saveAtelier(id) {
+    var nom = document.getElementById('at-nom').value.trim();
+    if (!nom) { App.toast('Le nom est requis.', 'error'); return; }
+
+    var existing = id ? _ateliers.find(function(a) { return parseInt(a.id) === parseInt(id); }) : null;
+    var unite = (App.getState().config || {}).unite_temps || 'j';
+
+    var jtObj = {};
+    document.querySelectorAll('.at-day-cb').forEach(function(cb) {
+      var day = cb.getAttribute('data-day');
+      if (cb.checked) {
+        var sel = document.querySelector('.at-shift-sel[data-day="' + day + '"]');
+        jtObj[day] = sel ? sel.value : '1/8';
+      } else {
+        jtObj[day] = '';
+      }
+    });
+    var shiftCounts = {};
+    Object.keys(jtObj).forEach(function(k) { var s = jtObj[k]; if (s) shiftCounts[s] = (shiftCounts[s] || 0) + 1; });
+    var dominantShift = '1/8';
+    var maxC = 0;
+    Object.keys(shiftCounts).forEach(function(s) { if (shiftCounts[s] > maxC) { maxC = shiftCounts[s]; dominantShift = s; } });
+
+    var obj = {
+      id:                       id,
+      nom:                      nom,
+      temps_previsionnel_jours: App.unitToDays(parseFloat(document.getElementById('at-temps').value) || 1, unite),
+      equipe:                   dominantShift,
+      effectif:                 parseInt(document.getElementById('at-effectif').value) || 1,
+      couleur:                  document.getElementById('at-couleur').value,
+      position_x:               existing ? (existing.position_x || 100) : 100,
+      position_y:               existing ? (existing.position_y || 100) : 100,
+      jours_travail:            JSON.stringify(jtObj),
+      agence_id:                existing ? (existing.agence_id || _selectedAgenceId || '') : (_selectedAgenceId || '')
+    };
+
+    var btn = document.getElementById('at-save');
+    UI.btnLoading(btn);
+    google.script.run
+      .withSuccessHandler(function(r) {
+        App.closeModal(); App.toast('Poste enregistré.', 'success');
+        App.invalidateCache(['getAteliers']);
+        if (id) {
+          for (var i = 0; i < _ateliers.length; i++) {
+            if (parseInt(_ateliers[i].id) === parseInt(id)) { _ateliers[i] = Object.assign({}, _ateliers[i], obj); break; }
+          }
+        } else {
+          _ateliers.push(Object.assign({}, obj, { id: r ? r.id : 0 }));
+        }
+        renderAll();
+      })
+      .withFailureHandler(function(e) { UI.btnReset(btn); App.toast(e.message, 'error'); })
+      [id ? 'updateAtelier' : 'addAtelier'](obj);
+  }
+
+  // ─── Helpers ─────────────────────────────────────────────
+
+  function esc(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // ─── API publique ────────────────────────────────────────
+
+  return {
+    init: init,
+    destroy: destroy,
+    _toggleSuivi: function() {
+      _suiviCollapsed = !_suiviCollapsed;
+      var grid = document.getElementById('suivi-grid');
+      var btn  = document.getElementById('btn-suivi-toggle');
+      if (grid) grid.style.display = _suiviCollapsed ? 'none' : '';
+      if (btn)  btn.textContent = _suiviCollapsed ? 'Afficher' : 'Masquer';
+    },
+    _selectAgence: function(id) {
+      _selectedAgenceId = parseInt(id);
+      renderAll();
+    },
+    _newAgence: function() { openAgenceModal(null); },
+    _editAgence: function(id) {
+      openAgenceModal(_agences.find(function(a) { return parseInt(a.id) === parseInt(id); }));
+    },
+    _edit: function(id) {
+      openAtelierModal(_ateliers.find(function(a) { return parseInt(a.id) === parseInt(id); }));
+    },
+    _del: function(id) {
+      UI.confirm('Supprimer ce poste et tous ses liens ?', function() {
+        google.script.run
+          .withSuccessHandler(function() {
+            App.toast('Poste supprimé.', 'success');
+            App.invalidateCache(['getAteliers', 'getLiens']);
+            _ateliers = _ateliers.filter(function(a) { return parseInt(a.id) !== id; });
+            _liens    = _liens.filter(function(l) {
+              return parseInt(l.atelier_source_id) !== id && parseInt(l.atelier_destination_id) !== id;
+            });
+            renderAll();
+          })
+          .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+          .deleteAtelier(id);
+      });
+    },
+    _val: function(suiviId) {
+      UI.confirm('Valider le passage de ce MSN ? Il sera envoyé au(x) poste(s) suivant(s).', function() {
+        google.script.run
+          .withSuccessHandler(function(r) {
+            App.toast(r.message, 'success');
+            App.invalidateCache(['getSuivi']);
+            App.cachedRun('getSuivi', function(d) { _suivi = d; renderAll(); }, function(e) { App.toast(e.message, 'error'); });
+          })
+          .withFailureHandler(function(e) { App.toast(e.message, 'error'); })
+          .validerPassage(suiviId);
+      });
+    }
+  };
+})();
+</script>

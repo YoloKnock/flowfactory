@@ -1,0 +1,659 @@
+<script>
+// ============================================================
+// page-dashboard.html — Dashboard KPI (FlowFactory v2)
+// Vue d'ensemble : KPIs, MSN, charge ateliers, incidents, tendance
+// ============================================================
+
+var PageDashboard = (function () {
+  'use strict';
+
+  // ─── Utilitaires internes ────────────────────────────────
+
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function today() {
+    var d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+
+  function diffDays(d1, d2) {
+    return Math.round((new Date(d2) - new Date(d1)) / 86400000);
+  }
+
+  function currentMois() {
+    var d = new Date();
+    var m = d.getMonth() + 1;
+    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m;
+  }
+
+  function moisLabel(str) {
+    if (!str) return '';
+    var parts = str.split('-');
+    var noms = ['Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
+    return (noms[parseInt(parts[1], 10) - 1] || '') + ' ' + parts[0];
+  }
+
+  function progressBar(pct, colorClass) {
+    var clamped = Math.min(100, Math.max(0, Math.round(pct)));
+    return (
+      '<div class="progress" style="min-width:80px;">' +
+        '<div class="progress-bar ' + (colorClass || '') + '" style="width:' + clamped + '%;"></div>' +
+      '</div>'
+    );
+  }
+
+  function kpiCard(label, value, sub, color) {
+    return (
+      '<div class="kpi-card" style="--kpi-color:' + color + ';">' +
+        '<div class="kpi-title">' + esc(label) + '</div>' +
+        '<div class="kpi-value">' + esc(String(value)) + '</div>' +
+        (sub ? '<div class="kpi-subtitle">' + sub + '</div>' : '') +
+      '</div>'
+    );
+  }
+
+  function statutBadge(statut) {
+    var map = { 'terminé':'badge-success','en_cours':'badge-info','planifié':'badge-muted','bloqué':'badge-danger' };
+    return '<span class="badge ' + (map[statut] || 'badge-muted') + '">' + esc(statut) + '</span>';
+  }
+
+  var PRIORITE_ORDER = { 'critique': 0, 'haute': 1, 'moyenne': 2, 'basse': 3 };
+
+  function prioriteBadge(p) {
+    var map = { 'critique':'badge-danger','haute':'badge-warning','moyenne':'badge-info','basse':'badge-muted' };
+    return '<span class="badge ' + (map[p] || 'badge-muted') + '">' + esc(p) + '</span>';
+  }
+
+  // ─── Point d'entrée ──────────────────────────────────────
+
+  function render(container) {
+    container.innerHTML =
+      '<div class="page-header">' +
+        '<div>' +
+          '<div class="page-title">Dashboard</div>' +
+          '<div class="page-subtitle">Vue d\'ensemble de la production</div>' +
+        '</div>' +
+        '<div class="page-actions">' +
+          '<button class="btn btn-ghost btn-sm" id="dash-refresh-btn">' +
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>' +
+            'Rafraîchir' +
+          '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="dash-kpis" class="kpi-grid">' +
+        '<div class="kpi-card" style="grid-column:1/-1;"><div class="flex-center" style="padding:16px 0;"><div class="spinner spinner-sm"></div></div></div>' +
+      '</div>' +
+      '<div id="dash-body"></div>';
+
+    document.getElementById('dash-refresh-btn').addEventListener('click', function () {
+      loadData(container);
+    });
+
+    loadData(container);
+  }
+
+  // ─── Chargement (1 appel getDashboardData, cache serveur partagé) ────
+
+  function loadData(container) {
+    var kpisEl = document.getElementById('dash-kpis');
+    var bodyEl = document.getElementById('dash-body');
+    if (!kpisEl || !bodyEl) return;
+
+    kpisEl.innerHTML =
+      '<div class="kpi-card" style="grid-column:1/-1;">' +
+        '<div class="flex-center" style="padding:16px 0;"><div class="spinner spinner-sm"></div></div>' +
+      '</div>';
+    bodyEl.innerHTML = '';
+
+    App.call('getDashboardData', App.activeUap || null, function (data) {
+      if (!document.getElementById('dash-kpis')) return;
+      renderKPIs(data.kpis || {});
+      renderBody(data.kpis || {}, data.charge || [], data.planning || [], data.incidents || []);
+    });
+  }
+
+  // ─── Rendu KPIs ──────────────────────────────────────────
+
+  function renderKPIs(data) {
+    var kpisEl = document.getElementById('dash-kpis');
+    if (!kpisEl) return;
+    var msnsEnCours  = data.msn_en_cours  || 0;
+    var msnsEnRetard = data.msn_en_retard || 0;
+    var otd          = data.otd_pct != null ? data.otd_pct : null;
+    var incOuverts   = data.incidents_ouverts || 0;
+    var otdHtml = otd != null
+      ? kpiCard('OTD %', otd + '%', 'On-Time Delivery', otd >= 80 ? 'var(--success)' : 'var(--danger)')
+      : kpiCard('OTD %', '—', 'Pas de données', 'var(--muted)');
+    kpisEl.innerHTML =
+      kpiCard('MSN en cours',    msnsEnCours,  'unités en production',  'var(--accent)') +
+      kpiCard('MSN en retard',   msnsEnRetard, msnsEnRetard > 0 ? 'hors délai' : 'Tous dans les délais', msnsEnRetard > 0 ? 'var(--danger)' : 'var(--success)') +
+      otdHtml +
+      kpiCard('Incidents ouverts', incOuverts, incOuverts > 0 ? 'à traiter' : 'Aucun incident', incOuverts > 0 ? 'var(--warning)' : 'var(--success)');
+  }
+
+  // ─── Rendu corps ─────────────────────────────────────────
+
+  function renderBody(kpis, charge, planning, incidents) {
+    var bodyEl = document.getElementById('dash-body');
+    if (!bodyEl) return;
+
+    bodyEl.innerHTML =
+      renderBriefing(kpis.msns || [], planning || [], incidents || []) +
+      renderMSNTable(kpis.msns || [], planning || []) +
+      '<div class="grid-2" style="gap:20px;margin-top:20px;">' +
+        renderChargeAteliers(charge || []) +
+        renderIncidents(incidents || []) +
+      '</div>' +
+      '<div style="margin-top:20px;">' +
+        renderTendance(kpis.msns || [], planning || []) +
+      '</div>';
+
+    bodyEl.querySelectorAll('.dash-msn-row').forEach(function (row) {
+      row.addEventListener('click', function () {
+        var msnId = row.getAttribute('data-msn-id');
+        if (msnId && App.hasPermission('voir_planning')) {
+          App._pendingMsn = msnId;
+          App.navigate('planning');
+        }
+      });
+    });
+
+    bodyEl.querySelectorAll('.dash-inc-row').forEach(function (row) {
+      row.addEventListener('click', function () {
+        if (App.hasPermission('voir_incidents')) App.navigate('incidents');
+      });
+    });
+  }
+
+  // ─── Briefing du matin ───────────────────────────────────
+  // Alerte rapide : stations en retard PPR + livraisons imminentes + incidents critiques
+
+  function renderBriefing(msns, planning, incidents) {
+    var now = today();
+    var isoNow = now.getFullYear() + '-' +
+                 ('0' + (now.getMonth() + 1)).slice(-2) + '-' +
+                 ('0' + now.getDate()).slice(-2);
+
+    var items = [];
+
+    // Stations en_cours dépassant leur fin PPR
+    var stRetard = planning.filter(function(l) {
+      return l.statut === 'en_cours' && l.date_fin_ppr &&
+             String(l.date_fin_ppr).substring(0, 10) < isoNow;
+    });
+    stRetard.forEach(function(l) {
+      var j = diffDays(String(l.date_fin_ppr).substring(0, 10), isoNow);
+      items.push({
+        type: 'danger',
+        label: 'Retard',
+        text: 'MSN ' + l.msn_id + ' · ' + l.station_id +
+              ' — fin PPR dépassée de ' + j + 'j'
+      });
+    });
+
+    // Livraisons dans les 14 jours
+    msns.forEach(function(m) {
+      if (!m.date_livraison_prev || m.statut === 'terminé' || m.statut === 'livré') return;
+      var delta = diffDays(isoNow, String(m.date_livraison_prev).substring(0, 10));
+      if (delta >= 0 && delta <= 14) {
+        items.push({
+          type: delta <= 3 ? 'danger' : 'warning',
+          label: 'Livraison',
+          text: 'MSN ' + m.id + (m.compagnie ? ' · ' + m.compagnie : '') +
+                ' dans ' + delta + 'j (' + App.formatDate(m.date_livraison_prev) + ')'
+        });
+      }
+    });
+
+    // Incidents critiques / hauts non résolus
+    var incCrit = incidents.filter(function(i) {
+      return (i.statut === 'ouvert' || i.statut === 'en_cours') &&
+             (i.priorite === 'critique' || i.priorite === 'haute');
+    });
+    incCrit.forEach(function(i) {
+      var desc = String(i.description || '');
+      if (desc.length > 60) desc = desc.substring(0, 60) + '…';
+      items.push({
+        type: i.priorite === 'critique' ? 'danger' : 'warning',
+        label: i.priorite === 'critique' ? 'Critique' : 'Incident',
+        text: (i.msn_id ? 'MSN ' + i.msn_id + ' · ' : '') + desc
+      });
+    });
+
+    if (items.length === 0) return '';
+
+    var colorMap = {
+      danger:  { bg: 'rgba(239,68,68,0.08)',  border: 'rgba(239,68,68,0.3)',  text: '#ef4444' },
+      warning: { bg: 'rgba(245,158,11,0.08)', border: 'rgba(245,158,11,0.3)', text: '#f59e0b' }
+    };
+
+    var html = '<div style="background:var(--surface-2);border:1px solid var(--border);' +
+               'border-radius:10px;padding:14px 18px;margin-bottom:20px;">';
+    html += '<div style="font-weight:700;font-size:.85rem;margin-bottom:10px;color:var(--text);">' +
+            'Briefing du ' + esc(App.formatDate(isoNow)) + '</div>';
+    html += '<div style="display:flex;flex-direction:column;gap:5px;">';
+
+    items.forEach(function(item) {
+      var c = colorMap[item.type] || colorMap.warning;
+      html += '<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;' +
+              'background:' + c.bg + ';border:1px solid ' + c.border + ';border-radius:6px;">';
+      html += '<span style="font-size:.72rem;font-weight:700;color:' + c.text + ';' +
+              'white-space:nowrap;min-width:60px;">' + esc(item.label) + '</span>';
+      html += '<span style="font-size:.82rem;color:var(--text);">' + esc(item.text) + '</span>';
+      html += '</div>';
+    });
+
+    html += '</div></div>';
+    return html;
+  }
+
+  // ─── Tableau MSN ─────────────────────────────────────────
+
+  // Calcule la date de livraison prédictive d'un MSN :
+  // = fin projetée de la dernière station + délai manœuvres (config delai_maneuvres_j)
+  function computePredictedDelivery(msnId, planning, config) {
+    var lines = (planning || []).filter(function(l){ return String(l.msn_id) === String(msnId); });
+    if (!lines.length) return null;
+    var latestEnd = null;
+    lines.forEach(function(l) {
+      // Priorité : réel > PPR (les planifiées non commencées utilisent PPR)
+      var end = l.date_fin_reelle || l.date_fin_ppr || l.date_fin_prev;
+      if (end && (!latestEnd || new Date(end) > new Date(latestEnd))) latestEnd = end;
+    });
+    if (!latestEnd) return null;
+    var delai = parseInt((config || {}).delai_maneuvres_j) || 7; // défaut 7j si non configuré
+    var dt = new Date(latestEnd); dt.setDate(dt.getDate() + delai); return dt.toISOString().split('T')[0];
+  }
+
+  function renderMSNTable(msns, planning) {
+    var now = today();
+    var config = App.state.config || {};
+    // Cumul des délais par MSN (Σ fin_réelle - fin_prév sur stations terminées)
+    var msnDeltas = {};
+    (planning || []).forEach(function(l) {
+      var fp = l.date_fin_ppr || l.date_fin_prev;
+      if (fp && l.date_fin_reelle) {
+        var mid = String(l.msn_id);
+        if (!msnDeltas[mid]) msnDeltas[mid] = 0;
+        msnDeltas[mid] += Math.round((new Date(l.date_fin_reelle) - new Date(fp)) / 86400000);
+      }
+    });
+    var sorted = msns.slice().sort(function (a, b) {
+      if (!a.date_livraison_prev) return 1;
+      if (!b.date_livraison_prev) return -1;
+      return new Date(a.date_livraison_prev) - new Date(b.date_livraison_prev);
+    });
+    var nbAlertes = 0;
+    var rows = '';
+
+    if (!sorted.length) {
+      rows = '<tr><td colspan="8"><div class="empty-state"><div class="empty-state-icon"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg></div><div class="empty-state-message">Aucun MSN en cours</div></div></td></tr>';
+    } else {
+      sorted.forEach(function (msn) {
+        var pct      = msn.avancement_pct != null ? msn.avancement_pct : 0;
+        var statut   = msn.statut || 'planifié';
+        var livraison = msn.date_livraison_prev;
+        var isTermine = statut === 'terminé' || statut === 'livré';
+
+        // Δ = aujourd'hui − date_livraison_prev (positif = en retard sur la date)
+        var deltaJ = livraison ? diffDays(livraison, now) : null;
+
+        var deltaCell = '<span style="color:var(--muted);">—</span>';
+        if (isTermine) {
+          deltaCell = '<span class="badge badge-success">Livré</span>';
+        } else if (deltaJ !== null) {
+          if (deltaJ > 0) {
+            deltaCell = '<span style="color:var(--danger);font-weight:600;">+' + deltaJ + 'j</span>';
+            nbAlertes++;
+          } else if (deltaJ === 0) {
+            // Livraison aujourd'hui = dans les délais, pas un retard
+            deltaCell = '<span class="badge badge-success">Aujourd\'hui</span>';
+          } else {
+            var daysLeft = Math.abs(deltaJ);
+            if (daysLeft <= 7)  { deltaCell = '<span style="color:var(--warning);font-weight:600;">J-' + daysLeft + '</span>'; }
+            else if (daysLeft <= 30) { deltaCell = '<span style="color:var(--muted);">J-' + daysLeft + '</span>'; }
+            else                { deltaCell = '<span style="color:var(--muted);">Dans ' + daysLeft + 'j</span>'; }
+          }
+        }
+
+        var barColor   = isTermine ? 'success' : statut === 'bloqué' ? 'danger' : '';
+        var cd = msnDeltas[String(msn.id)];
+        // Δ ajusté = retard livraison + cumul retards ateliers (positif = retard net)
+        var adjustedDeltaJ = (deltaJ !== null) ? deltaJ + (cd || 0) : null;
+        var rowBorder  = '';
+        if (!isTermine && adjustedDeltaJ !== null) {
+          if (adjustedDeltaJ > 0)  rowBorder = 'border-left:3px solid var(--danger);';   // en retard
+          else if (adjustedDeltaJ === 0) rowBorder = 'border-left:3px solid var(--warning);'; // pile dans les délais
+          else if (adjustedDeltaJ > -7) rowBorder = 'border-left:3px solid var(--warning);'; // moins de 7j de marge
+        }
+        var cumulCell = (cd == null)
+          ? '<span style="color:var(--muted);">—</span>'
+          : (cd > 0 ? '<span style="color:var(--danger);font-weight:600;">Σ +' + cd + 'j</span>'
+          : (cd < 0 ? '<span style="color:var(--success);font-weight:600;">Σ ' + cd + 'j</span>'
+          :            '<span style="color:var(--muted);">Σ ±0</span>'));
+
+        // Livraison prédictive
+        var predDate = isTermine ? null : computePredictedDelivery(msn.id, planning, config);
+        var predCell = '<span style="color:var(--muted);">—</span>';
+        if (!isTermine && predDate) {
+          var predDeltaJ = diffDays(predDate, now);
+          var predVsContrat = livraison ? diffDays(livraison, predDate) : null; // positif = pred > contrat = retard prédit
+          if (predVsContrat !== null && predVsContrat > 0) {
+            predCell = '<span style="color:var(--danger);font-weight:600;" title="Retard prédit vs livraison contractuelle">'
+              + App.formatDate(predDate) + ' <span style="font-size:10px;">(+' + predVsContrat + 'j)</span></span>';
+          } else if (predVsContrat !== null && predVsContrat < 0) {
+            predCell = '<span style="color:var(--success);font-weight:600;" title="En avance vs livraison contractuelle">'
+              + App.formatDate(predDate) + ' <span style="font-size:10px;">(' + predVsContrat + 'j)</span></span>';
+          } else {
+            predCell = '<span style="color:var(--muted);">' + App.formatDate(predDate) + '</span>';
+          }
+        }
+
+        var canDrill = App.hasPermission('voir_planning');
+        rows +=
+          '<tr class="dash-msn-row" data-msn-id="' + esc(msn.id) + '" style="cursor:' + (canDrill ? 'pointer' : 'default') + ';' + rowBorder + '">' +
+            '<td style="font-weight:600;">' + esc(msn.id) + '</td>' +
+            '<td style="font-size:12px;color:var(--muted);">' + esc(msn.compagnie || '—') + '</td>' +
+            '<td>' + statutBadge(statut) + '</td>' +
+            '<td style="min-width:140px;"><div style="display:flex;align-items:center;gap:8px;">' + progressBar(pct, barColor) + '<span style="font-size:11px;color:var(--muted);white-space:nowrap;">' + Math.round(pct) + '%</span></div></td>' +
+            '<td style="font-size:12px;white-space:nowrap;">' + App.formatDate(livraison) + '</td>' +
+            '<td style="font-size:12px;white-space:nowrap;">' + predCell + '</td>' +
+            '<td>' + deltaCell + '</td>' +
+            '<td>' + cumulCell + '</td>' +
+          '</tr>';
+      });
+    }
+
+    return (
+      '<div class="card" style="overflow:hidden;">' +
+        '<div class="card-header">' +
+          '<div><div class="card-title">Suivi MSN</div><div class="card-subtitle">Triés par date de livraison</div></div>' +
+          (nbAlertes > 0 ? '<span class="badge badge-danger">' + nbAlertes + ' en retard</span>' : '<span class="badge badge-success">Dans les délais</span>') +
+        '</div>' +
+        '<div class="table-wrapper" style="border:none;border-radius:0;margin:-20px;margin-top:0;max-height:320px;overflow-y:auto;">' +
+          '<table class="table"><thead><tr><th>MSN</th><th>Compagnie</th><th>Statut</th><th>Avancement</th><th>Livraison prév.</th><th>Livraison prédite</th><th>Δ Livraison</th><th>Δ Σ ateliers</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody></table>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ─── Charge des ateliers ──────────────────────────────────
+
+  function renderChargeAteliers(chargeData) {
+    var mois = currentMois();
+    var moisDispo = {};
+    chargeData.forEach(function (r) { moisDispo[r.mois] = true; });
+    if (!moisDispo[mois]) {
+      var keys = Object.keys(moisDispo).sort();
+      mois = keys[keys.length - 1] || mois;
+    }
+    var rows = chargeData.filter(function (r) { return r.mois === mois; });
+    var ecMap = {};
+    rows.forEach(function (r) {
+      if (!ecMap[r.ec_id]) ecMap[r.ec_id] = { ec_nom: r.ec_nom, charge_h: 0, capacite_h: 0 };
+      ecMap[r.ec_id].charge_h   += r.charge_h;
+      ecMap[r.ec_id].capacite_h += r.capacite_h;
+    });
+    var ecList = Object.keys(ecMap).map(function (k) {
+      var e = ecMap[k];
+      return { ec_id: k, ec_nom: e.ec_nom, charge_h: e.charge_h, capacite_h: e.capacite_h,
+               ratio: e.capacite_h > 0 ? e.charge_h / e.capacite_h : null };
+    }).sort(function (a, b) { return (b.ratio || 0) - (a.ratio || 0); });
+    var goulots = ecList.filter(function (e) { return e.ratio !== null && e.ratio > 1; });
+
+    var bodyHtml = '';
+    if (!ecList.length) {
+      bodyHtml = '<div class="empty-state" style="padding:24px 16px;"><div class="empty-state-message">Aucune donnée pour ce mois</div></div>';
+    } else {
+      bodyHtml = '<div style="display:flex;flex-direction:column;gap:10px;">';
+      ecList.forEach(function (ec) {
+        var ratio = ec.ratio !== null ? ec.ratio : 0;
+        var pct   = Math.min(ratio * 100, 100);
+        var barColor, ratioColor;
+        if (ratio > 1)       { barColor = 'var(--danger)';  ratioColor = 'var(--danger)';  }
+        else if (ratio >= 0.8){ barColor = 'var(--warning)'; ratioColor = 'var(--warning)'; }
+        else if (ratio > 0)  { barColor = 'var(--success)'; ratioColor = 'var(--success)'; }
+        else                 { barColor = 'var(--muted)';   ratioColor = 'var(--muted)';   }
+        var goulotBadge = ratio > 1 ? '<span class="badge badge-danger" style="font-size:10px;margin-left:auto;">Goulot</span>' : '';
+        bodyHtml +=
+          '<div>' +
+            '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">' +
+              '<span style="font-size:12px;font-weight:600;min-width:80px;">' + esc(ec.ec_nom) + '</span>' +
+              '<span style="font-size:11px;color:' + ratioColor + ';font-weight:600;">' + Math.round(ratio * 100) + '%</span>' +
+              '<span style="font-size:10px;color:var(--muted);margin-left:2px;">' + Math.round(ec.charge_h) + 'h / ' + Math.round(ec.capacite_h) + 'h</span>' +
+              goulotBadge +
+            '</div>' +
+            '<div style="position:relative;height:6px;background:var(--surface-2);border-radius:3px;overflow:hidden;">' +
+              '<div style="position:absolute;left:0;top:0;height:100%;width:' + pct + '%;background:' + barColor + ';border-radius:3px;transition:width .3s;"></div>' +
+              '<div style="position:absolute;left:99%;top:0;bottom:0;width:1px;background:var(--muted);opacity:0.25;"></div>' +
+            '</div>' +
+          '</div>';
+      });
+      bodyHtml += '</div>';
+    }
+
+    return (
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<div><div class="card-title">Charge des ateliers</div><div class="card-subtitle">' + moisLabel(mois) + ' · charge / capacité</div></div>' +
+          (goulots.length > 0 ? '<span class="badge badge-danger">' + goulots.length + ' goulot' + (goulots.length > 1 ? 's' : '') + '</span>' : (ecList.length > 0 ? '<span class="badge badge-success">OK</span>' : '')) +
+        '</div>' +
+        bodyHtml +
+      '</div>'
+    );
+  }
+
+  // ─── Incidents par priorité ───────────────────────────────
+
+  function renderIncidents(incidents) {
+    // Garder uniquement les incidents actifs (ouverts + en_cours)
+    var actifs = incidents.filter(function (i) {
+      return i.statut === 'ouvert' || i.statut === 'en_cours';
+    }).sort(function (a, b) {
+      var pa = PRIORITE_ORDER[a.priorite] != null ? PRIORITE_ORDER[a.priorite] : 99;
+      var pb = PRIORITE_ORDER[b.priorite] != null ? PRIORITE_ORDER[b.priorite] : 99;
+      if (pa !== pb) return pa - pb;
+      // À priorité égale : date décroissante (plus récent en premier)
+      return new Date(b.date || 0) - new Date(a.date || 0);
+    });
+
+    var canDrill = App.hasPermission('voir_incidents');
+    var bodyHtml = '';
+
+    if (!actifs.length) {
+      bodyHtml =
+        '<div class="empty-state" style="padding:32px 16px;">' +
+          '<div class="empty-state-icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="20 6 9 17 4 12"/></svg></div>' +
+          '<div class="empty-state-message">Aucun incident actif</div>' +
+        '</div>';
+    } else {
+      bodyHtml = '<div style="display:flex;flex-direction:column;gap:8px;">';
+      actifs.forEach(function (inc) {
+        var desc = String(inc.description || '');
+        if (desc.length > 72) desc = desc.substring(0, 72) + '…';
+        var impactHtml = inc.impact_h
+          ? '<span style="font-size:10px;color:var(--muted);margin-left:6px;">−' + inc.impact_h + 'h</span>'
+          : '';
+        var borderColor = inc.priorite === 'critique' ? 'var(--danger)'
+          : inc.priorite === 'haute' ? 'var(--warning)'
+          : 'var(--border)';
+        bodyHtml +=
+          '<div class="dash-inc-row" style="display:flex;gap:10px;align-items:flex-start;padding:10px 12px;background:var(--surface-2);border-radius:8px;border-left:3px solid ' + borderColor + ';cursor:' + (canDrill ? 'pointer' : 'default') + ';">' +
+            '<div style="flex:1;min-width:0;">' +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">' +
+                prioriteBadge(inc.priorite) +
+                '<span style="font-size:11px;font-weight:600;color:var(--text);">' + esc(inc.msn_id || '') + '</span>' +
+                '<span style="font-size:11px;color:var(--muted);">' + esc(inc.station_id || '') + '</span>' +
+                impactHtml +
+              '</div>' +
+              '<div style="font-size:11px;color:var(--text-secondary);line-height:1.4;">' + esc(desc) + '</div>' +
+            '</div>' +
+            '<div style="flex-shrink:0;font-size:10px;color:var(--muted);white-space:nowrap;">' + App.formatDate(inc.date) + '</div>' +
+          '</div>';
+      });
+      bodyHtml += '</div>';
+    }
+
+    var nbCritiques = actifs.filter(function (i) { return i.priorite === 'critique'; }).length;
+
+    return (
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<div><div class="card-title">Incidents actifs</div><div class="card-subtitle">' + actifs.length + ' ouvert' + (actifs.length > 1 ? 's' : '') + ' · triés par priorité</div></div>' +
+          (nbCritiques > 0
+            ? '<span class="badge badge-danger">' + nbCritiques + ' critique' + (nbCritiques > 1 ? 's' : '') + '</span>'
+            : actifs.length > 0 ? '<span class="badge badge-warning">' + actifs.length + '</span>' : '<span class="badge badge-success">OK</span>') +
+        '</div>' +
+        bodyHtml +
+      '</div>'
+    );
+  }
+
+  // ─── Tendance planifié vs réel ────────────────────────────
+  // Mesure le retard réel des stations terminées :
+  // date_fin_reelle − date_fin_prev (en jours). Si positif → retard effectif.
+  // C'est le seul indicateur fiable : par construction toutes les stations
+  // passées sont "terminé", donc compter "prévu vs réel" donne toujours 0.
+
+  function renderTendance(msns, planningLines) {
+    var planByMsn = {};
+    planningLines.forEach(function (l) {
+      var id = String(l.msn_id);
+      if (!planByMsn[id]) planByMsn[id] = [];
+      planByMsn[id].push(l);
+    });
+
+    var data = msns.map(function (msn) {
+      var lines    = planByMsn[String(msn.id)] || [];
+      var terminees = lines.filter(function (l) { return l.statut === 'terminé'; });
+
+      // Stations terminées avec un retard réel (date_fin_reelle > date_fin_prev)
+      var avecRetard = terminees.filter(function (l) {
+        if (!l.date_fin_reelle || !l.date_fin_ppr) return false;
+        return new Date(l.date_fin_reelle) > new Date(l.date_fin_ppr);
+      });
+
+      // Retard total cumulé et moyen
+      var retardCumul = avecRetard.reduce(function (sum, l) {
+        return sum + Math.max(0, diffDays(l.date_fin_ppr, l.date_fin_reelle));
+      }, 0);
+
+      var avgRetardJ   = avecRetard.length > 0 ? Math.round(retardCumul / avecRetard.length) : 0;
+      var tauxRetard   = terminees.length > 0 ? (avecRetard.length / terminees.length) * 100 : 0;
+
+      return {
+        id: msn.id,
+        statut: msn.statut || 'planifié',
+        total: lines.length,
+        done: terminees.length,
+        avecRetard: avecRetard.length,
+        avgRetardJ: avgRetardJ,
+        tauxRetard: tauxRetard,
+        avancementPct: msn.avancement_pct || 0
+      };
+    }).filter(function (d) {
+      // On garde les MSN en production avec au moins une station terminée
+      return d.statut !== 'livré' && d.total > 0 && d.done > 0;
+    }).sort(function (a, b) {
+      // Trier par taux de retard décroissant, puis retard moyen
+      if (b.tauxRetard !== a.tauxRetard) return b.tauxRetard - a.tauxRetard;
+      return b.avgRetardJ - a.avgRetardJ;
+    });
+
+    var nbEnRetard = data.filter(function (d) { return d.tauxRetard > 20; }).length;
+    var bodyHtml   = '';
+
+    if (!data.length) {
+      bodyHtml =
+        '<div class="empty-state" style="padding:24px 16px;">' +
+          '<div class="empty-state-message">Aucune donnée de planning disponible</div>' +
+        '</div>';
+    } else {
+      bodyHtml =
+        '<div class="table-wrapper" style="border:none;border-radius:0;margin:-20px;margin-top:0;">' +
+          '<table class="table"><thead><tr>' +
+            '<th>MSN</th>' +
+            '<th>Stations terminées</th>' +
+            '<th>Stations en retard</th>' +
+            '<th>Taux de retard</th>' +
+            '<th>Retard moyen</th>' +
+            '<th>Tendance</th>' +
+          '</tr></thead><tbody>';
+
+      data.forEach(function (d) {
+        var tauxColor, tendIcon;
+        if (d.tauxRetard > 50) {
+          tauxColor = 'var(--danger)';
+          tendIcon = '<span style="color:var(--danger);">▼ Dégradé</span>';
+        } else if (d.tauxRetard > 20) {
+          tauxColor = 'var(--warning)';
+          tendIcon = '<span style="color:var(--warning);">▼ À surveiller</span>';
+        } else if (d.tauxRetard > 0) {
+          tauxColor = 'var(--text-secondary)';
+          tendIcon = '<span style="color:var(--muted);">→ Acceptable</span>';
+        } else {
+          tauxColor = 'var(--success)';
+          tendIcon = '<span style="color:var(--success);">▲ Conforme</span>';
+        }
+
+        var tauxBarW = Math.min(Math.round(d.tauxRetard), 100);
+
+        bodyHtml +=
+          '<tr>' +
+            '<td style="font-weight:600;">' + esc(d.id) + '</td>' +
+            '<td style="color:var(--muted);font-size:12px;">' + d.done + ' / ' + d.total + '</td>' +
+            '<td>' +
+              (d.avecRetard > 0
+                ? '<span style="color:' + tauxColor + ';font-weight:600;">' + d.avecRetard + '</span>'
+                : '<span style="color:var(--success);">0</span>') +
+            '</td>' +
+            '<td style="min-width:130px;">' +
+              '<div style="display:flex;align-items:center;gap:8px;">' +
+                '<div class="progress" style="min-width:70px;">' +
+                  '<div class="progress-bar" style="width:' + tauxBarW + '%;background:' + tauxColor + ';"></div>' +
+                '</div>' +
+                '<span style="font-size:11px;color:' + tauxColor + ';font-weight:600;white-space:nowrap;">' + Math.round(d.tauxRetard) + '%</span>' +
+              '</div>' +
+            '</td>' +
+            '<td style="font-size:12px;">' +
+              (d.avgRetardJ > 0
+                ? '<span style="color:' + tauxColor + ';font-weight:600;">+' + d.avgRetardJ + 'j</span>'
+                : '<span style="color:var(--success);">—</span>') +
+            '</td>' +
+            '<td style="font-size:12px;">' + tendIcon + '</td>' +
+          '</tr>';
+      });
+
+      bodyHtml += '</tbody></table></div>';
+    }
+
+    return (
+      '<div class="card" style="overflow:hidden;">' +
+        '<div class="card-header">' +
+          '<div>' +
+            '<div class="card-title">Tendance planning</div>' +
+            '<div class="card-subtitle">Retard réel des stations terminées (date_fin_reelle − date_fin_prev)</div>' +
+          '</div>' +
+          (nbEnRetard > 0
+            ? '<span class="badge badge-warning">' + nbEnRetard + ' MSN dégradé' + (nbEnRetard > 1 ? 's' : '') + '</span>'
+            : data.length > 0 ? '<span class="badge badge-success">Conforme</span>' : '') +
+        '</div>' +
+        bodyHtml +
+      '</div>'
+    );
+  }
+
+  // ─── API publique ─────────────────────────────────────────
+
+  return { render: render };
+
+})();
+</script>

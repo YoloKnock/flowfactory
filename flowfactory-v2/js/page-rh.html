@@ -1,0 +1,65 @@
+<script>
+/* ============================================================
+   PageRH — Wrapper onglets : Équipe & Affectations | Effectifs | ETP | Capacité & Congés
+   ============================================================ */
+var PageRH = (function () {
+
+  var _tab = 'equipe';
+
+  var TABS = [
+    { id: 'equipe',    label: 'Équipe & Affectations', perm: 'voir_equipe', mod: function () { return typeof PageEquipe    !== 'undefined' ? PageEquipe    : null; } },
+    { id: 'effectifs', label: 'Effectifs réels',       perm: 'voir_etp',    mod: function () { return typeof PageEffectifs !== 'undefined' ? PageEffectifs : null; } },
+    { id: 'etp',       label: 'ETP / Charge',          perm: 'voir_etp',    mod: function () { return typeof PageETP       !== 'undefined' ? PageETP       : null; } },
+    { id: 'capacite',  label: 'Capacité & Congés',     perm: 'voir_etp',    mod: function () { return typeof PageCapacite  !== 'undefined' ? PageCapacite  : null; } }
+  ];
+
+  function _visibleTabs() {
+    return TABS.filter(function (t) { return !t.perm || App.hasPermission(t.perm); });
+  }
+
+  function render(container) {
+    var visible = _visibleTabs();
+    if (!visible.length) {
+      container.innerHTML = '<p style="padding:20px;color:var(--muted);">Accès non autorisé.</p>';
+      return;
+    }
+    if (!visible.some(function (t) { return t.id === _tab; })) _tab = visible[0].id;
+    _draw(container, visible);
+  }
+
+  function _draw(container, visible) {
+    var bar = '<div style="display:flex;border-bottom:2px solid var(--border);background:var(--surface);padding:0 20px;flex-shrink:0;">' +
+      visible.map(function (t) {
+        var on = t.id === _tab;
+        return '<button onclick="PageRH._switch(\'' + t.id + '\')" style="background:none;border:none;' +
+          'border-bottom:2px solid ' + (on ? 'var(--accent)' : 'transparent') + ';margin-bottom:-2px;' +
+          'padding:12px 18px;cursor:pointer;font-size:13px;font-weight:' + (on ? '600' : '400') + ';' +
+          'color:' + (on ? 'var(--accent)' : 'var(--muted)') + ';transition:all .15s;">' +
+          t.label + '</button>';
+      }).join('') +
+    '</div>' +
+    '<div id="prh-tab-content" style="flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;"></div>';
+
+    container.style.cssText = 'display:flex;flex-direction:column;height:100%;overflow:hidden;';
+    container.innerHTML = bar;
+    _renderContent();
+  }
+
+  function _renderContent() {
+    var el = document.getElementById('prh-tab-content');
+    if (!el) return;
+    el.innerHTML = '';
+    var tab = TABS.find(function (t) { return t.id === _tab; });
+    var mod = tab && tab.mod();
+    if (mod && typeof mod.render === 'function') mod.render(el);
+  }
+
+  function _switch(tabId) {
+    _tab = tabId;
+    var c = document.getElementById('page-content');
+    if (c) _draw(c, _visibleTabs());
+  }
+
+  return { render: render, _switch: _switch };
+})();
+</script>
